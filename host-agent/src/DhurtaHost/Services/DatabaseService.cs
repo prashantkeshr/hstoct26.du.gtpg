@@ -167,6 +167,14 @@ public sealed class DatabaseService : IDisposable
         cmd.ExecuteNonQuery();
     }
 
+    public User? GetOwner()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT * FROM users WHERE is_owner = 1 ORDER BY created_at LIMIT 1";
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? ReadUser(r) : null;
+    }
+
     public bool HasOwner()
     {
         using var cmd = _conn.CreateCommand();

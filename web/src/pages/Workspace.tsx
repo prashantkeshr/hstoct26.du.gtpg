@@ -8,6 +8,8 @@ import { ServerMessageType } from '../types'
 
 type ConnectionState = 'connecting' | 'auth' | 'streaming' | 'reconnecting' | 'error' | 'closed'
 type IceServer = { urls: string; username?: string; credential?: string }
+// Stays under the agent's 64 KB WebSocket message limit
+const MAX_CLIPBOARD_MESSAGE_BYTES = 60_000
 
 export default function Workspace() {
   const { deviceId: _deviceId } = useParams<{ deviceId: string }>()
@@ -18,6 +20,7 @@ export default function Workspace() {
   const containerRef = useRef<HTMLDivElement>(null)
   const pcRef = useRef<RTCPeerConnection | null>(null)
   const stateRef = useRef<ConnectionState>('connecting')
+  const pasteKeyRef = useRef(false)
 
   const [state, setState] = useState<ConnectionState>('connecting')
   const setStateAndRef = useCallback((s: ConnectionState | ((prev: ConnectionState) => ConnectionState)) => {
@@ -192,13 +195,26 @@ export default function Workspace() {
     sc.connect()
 
     const onPaste = (e: ClipboardEvent) => {
-      const text = e.clipboardData?.getData('text/plain')
-      if (!text || !signalingRef.current) return
+      const fromKeyboard = pasteKeyRef.current
+      pasteKeyRef.current = false
       // Only forward paste when actively streaming (use ref to avoid effect re-runs)
-      if (stateRef.current === 'streaming') {
-        e.preventDefault()
-        signalingRef.current.send({ type: 'ClipboardSet', text })
+      if (stateRef.current !== 'streaming' || !signalingRef.current) return
+      e.preventDefault()
+
+      const text = e.clipboardData?.getData('text/plain')
+      if (text) {
+        const message = { type: 'ClipboardSet', text }
+        if (new TextEncoder().encode(JSON.stringify(message)).length > MAX_CLIPBOARD_MESSAGE_BYTES) {
+          showToast('Too large to paste (limit about 60 KB)')
+          return
+        }
+        signalingRef.current.send(message)
         showToast('Pasted to host')
+      }
+      // Ctrl is already held on the host; V goes after the clipboard is set
+      if (fromKeyboard) {
+        signalingRef.current.send({ type: 'KeyDown', key: 'v', code: 'KeyV' })
+        signalingRef.current.send({ type: 'KeyUp', key: 'v', code: 'KeyV' })
       }
     }
     window.addEventListener('paste', onPaste)
@@ -230,6 +246,8 @@ export default function Workspace() {
     const sc = signalingRef.current
     if (!sc || state !== 'streaming') return
     e.preventDefault()
+    // preventDefault also blocks the focus change that keyboard input needs
+    if (down) e.currentTarget.focus()
     const buttonName = (['left', 'middle', 'right'] as const)[e.button] ?? 'left'
     sc.send({ type: 'MouseButton', button: buttonName, down })
   }, [state])
@@ -244,6 +262,11 @@ export default function Workspace() {
   const sendKey = useCallback((e: React.KeyboardEvent, down: boolean) => {
     const sc = signalingRef.current
     if (!sc || state !== 'streaming') return
+    // Leave Ctrl/Cmd+V to the browser so it fires the paste event
+    if (down && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      pasteKeyRef.current = true
+      return
+    }
     e.preventDefault()
     sc.send({ type: down ? 'KeyDown' : 'KeyUp', key: e.key, code: e.code })
   }, [state])

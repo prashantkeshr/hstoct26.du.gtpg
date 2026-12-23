@@ -78,9 +78,9 @@ $sc.Save()`}
           <h2 className="text-lg font-semibold text-white mb-4">Security model</h2>
           <div className="card space-y-3 text-sm text-zinc-400">
             <p>
-              <strong className="text-zinc-200">Signaling only through Cloudflare.</strong>{' '}
-              Only small JSON messages (WebSocket handshake + WebRTC signaling) pass through Cloudflare Tunnel.
-              Your screen content travels WebRTC P2P directly from your PC to your browser — Cloudflare never sees it.
+              <strong className="text-zinc-200">What passes through Cloudflare.</strong>{' '}
+              Sign-in, keyboard, mouse and clipboard messages pass through Cloudflare Tunnel.
+              Screen frames go directly to your browser over WebRTC when possible, and through the tunnel when not. Cloudflare can technically read what goes through the tunnel.
             </p>
             <p>
               <strong className="text-zinc-200">Auth-first WebSocket.</strong>{' '}
@@ -88,8 +88,8 @@ $sc.Save()`}
               The JWT is a 15-minute access token. Refresh tokens live 7 days and are stored as SHA-256 hashes.
             </p>
             <p>
-              <strong className="text-zinc-200">Argon2id password hashing.</strong>{' '}
-              64 MB memory cost, 3 iterations, 16-byte random salt. Timing-safe comparison.
+              <strong className="text-zinc-200">PBKDF2-SHA256 password hashing.</strong>{' '}
+              600,000 iterations, 16-byte random salt. Timing-safe comparison.
             </p>
             <p>
               <strong className="text-zinc-200">Rate limiting.</strong>{' '}
@@ -118,14 +118,10 @@ $sc.Save()`}
               Create a named Cloudflare Tunnel. Follow the cloudflare-setup.md guide in the repository.
               A named tunnel gives you a permanent hostname under your Cloudflare account (free plan works).
             </Faq>
-            <Faq q="Screen streaming isn't working yet — is the app usable?">
-              Phase 1 (auth, signaling, access keys) is fully functional. Screen streaming and input forwarding
-              are Phase 2/3 features, coming in the next release.
-            </Faq>
-            <Faq q="Can someone intercept my session via Cloudflare?">
-              Cloudflare sees only the signaling WebSocket messages (SDP offer/answer, ICE candidates — all JSON).
-              Your screen content flows WebRTC P2P and is encrypted end-to-end by DTLS-SRTP.
-              Cloudflare cannot decrypt it.
+                        <Faq q="Can someone intercept my session via Cloudflare?">
+              Cloudflare carries the connection, including keyboard, mouse and clipboard messages, and can technically read them.
+              Screen frames sent directly over WebRTC are encrypted end-to-end with DTLS.
+              Frames that fall back to the tunnel are not end-to-end encrypted.
             </Faq>
             <Faq q="What happens if the tunnel goes down mid-session?">
               The browser's signaling WebSocket will disconnect. The WebSocket client retries with exponential

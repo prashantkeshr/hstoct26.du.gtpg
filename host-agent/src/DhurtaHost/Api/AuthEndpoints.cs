@@ -94,8 +94,7 @@ public static class AuthEndpoints
             db.TouchAccessKey(matchedKey.Id);
 
             // Access keys authenticate as the device owner
-            var owner = db.GetUser(matchedKey.DeviceId) ??
-                        db.GetUserByUsername("owner");  // fallback to first owner
+            var owner = db.GetOwner();
 
             if (owner is null)
                 return Results.StatusCode(500);

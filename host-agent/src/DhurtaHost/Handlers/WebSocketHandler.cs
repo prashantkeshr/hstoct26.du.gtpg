@@ -277,9 +277,12 @@ public sealed class WebSocketHandler
                 _input.KeyEvent(msg.Key, msg.Code, down: false);
                 break;
 
+            // Clipboard can be locked by another app; that must not end the session
             case ClientMessageType.ClipboardGet:
             {
-                var text = await _clipboard.GetTextAsync();
+                string? text = null;
+                try { text = await _clipboard.GetTextAsync(); }
+                catch (Exception ex) { _log.LogWarning(ex, "Clipboard read failed"); }
                 if (text is not null)
                     await SendTextAsync(ws, ServerMessage.ClipboardText(text), ct);
                 break;
@@ -287,7 +290,10 @@ public sealed class WebSocketHandler
 
             case ClientMessageType.ClipboardSet:
                 if (!string.IsNullOrEmpty(msg.Text))
-                    await _clipboard.SetTextAsync(msg.Text);
+                {
+                    try { await _clipboard.SetTextAsync(msg.Text); }
+                    catch (Exception ex) { _log.LogWarning(ex, "Clipboard write failed"); }
+                }
                 break;
 
             default:

@@ -8,13 +8,13 @@ Browser-based Windows remote desktop. Self-hosted, zero infrastructure cost, no 
 Browser  ──WebRTC P2P──▶  Windows PC
    │                           │
    └──── Cloudflare Tunnel ────┘
-          (signaling only)
+          (sign-in, input, clipboard, fallback video)
 ```
 
 - **Host Agent** (C# .NET 8) runs on your Windows PC, captures the screen, injects input
 - **Kestrel** listens on `127.0.0.1:8765` only — never exposed directly to the internet  
-- **Cloudflare Tunnel** (`cloudflared`) creates an outbound tunnel to expose the signaling WebSocket  
-- **WebRTC P2P** carries the actual screen stream — Cloudflare never sees your screen content  
+- **Cloudflare Tunnel** (`cloudflared`) creates an outbound tunnel for sign-in, input, clipboard and signaling  
+- **WebRTC P2P** carries the screen stream when a direct link works; otherwise frames go through the tunnel, where Cloudflare can technically read them  
 - **Web frontend** (React + Vite + TypeScript) is hosted on GitHub Pages
 
 ## Stack
@@ -28,16 +28,17 @@ Browser  ──WebRTC P2P──▶  Windows PC
 | STUN | `stun.l.google.com`, `stun.cloudflare.com` (free, no account) |
 | TURN relay | Self-hosted coturn *(Phase 2)* |
 | Frontend | React 19, Vite 6, TypeScript, Tailwind CSS, Zustand |
-| Auth | Argon2id, JWT HS256, access keys (base32) |
+| Auth | PBKDF2-SHA256, JWT HS256, access keys (base32) |
 | Storage | SQLite (WAL mode) |
 
 ## Security
 
 - Auth required before WebSocket opens; JWT validated within 8 s or connection closed
-- Argon2id password hashing (64 MB, 3 iterations)
+- PBKDF2-SHA256 password hashing (600,000 iterations)
+- Clipboard text moves only on an explicit paste or Copy click, and is not logged
 - Rate-limited: 5 failed attempts → 15-min IP lockout
 - Typed WebSocket message protocol — no shell execution possible
-- CORS restricted to `prashantkeshr.github.io` + `localhost:5173`
+- CORS restricted to `hostdu.hle.co.in` + `localhost:5173`
 - Session tokens stored in `sessionStorage` (cleared on tab close)
 
 See [`docs/security.md`](docs/security.md) for full details.
@@ -47,11 +48,14 @@ See [`docs/security.md`](docs/security.md) for full details.
 | Phase | Description | Status |
 |---|---|---|
 | 1 | Auth, signaling, access keys, tray | ✅ Complete |
-| 2 | Screen streaming (WGC + JPEG frames) | Planned |
-| 3 | WebRTC P2P upgrade | Planned |
-| 4 | Input forwarding | Planned |
-| 5 | TURN relay + reconnect | Planned |
-| 6 | Installer (Inno Setup) | Planned |
+| 2 | Screen streaming (JPEG frames) | Implemented |
+| 3 | WebRTC P2P upgrade | Implemented |
+| 4 | Input forwarding | Implemented |
+| 5 | TURN relay + reconnect | Implemented |
+| 6 | Installer (Inno Setup) | Implemented |
+| 7 | Clipboard sync (text) | Implemented |
+
+"Implemented" means the code is in place; a full remote session has not yet been verified.
 
 ## Quick start
 

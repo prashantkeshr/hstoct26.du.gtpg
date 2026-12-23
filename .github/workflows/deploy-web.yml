@@ -40,7 +40,7 @@ jobs:
 
       - name: Build
         env:
-          VITE_BASE_PATH: /dhurta-host/
+          VITE_BASE_PATH: /
         run: npm run build
 
       - name: Upload Pages artifact

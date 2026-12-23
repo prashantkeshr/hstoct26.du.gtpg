@@ -131,7 +131,7 @@ public partial class Program
         app.UseCors(policy =>
         {
             var frontendOrigin = app.Configuration["FrontendOrigin"]
-                                 ?? "https://prashantkeshr.github.io";
+                                 ?? "https://hostdu.hle.co.in";
             policy.WithOrigins(frontendOrigin, "http://localhost:5173")
                   .AllowAnyHeader()
                   .WithMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")

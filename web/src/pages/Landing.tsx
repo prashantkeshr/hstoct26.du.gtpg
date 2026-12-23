@@ -52,8 +52,8 @@ export default function Landing() {
               desc: 'Streams your actual Windows screen. Not a simulation.',
             },
             {
-              title: 'End-to-end encrypted',
-              desc: 'Screen data travels WebRTC P2P — never through any server.',
+              title: 'Encrypted in transit',
+              desc: 'Screen data goes directly over WebRTC when it can, and through your Cloudflare Tunnel when it cannot.',
             },
             {
               title: 'Zero infrastructure cost',
@@ -72,8 +72,8 @@ export default function Landing() {
           <h3 className="text-sm font-semibold text-amber-300 mb-2">Security model</h3>
           <ul className="text-sm text-zinc-400 space-y-1">
             <li>— Authentication required before any WebSocket connection is established</li>
-            <li>— Screen stream goes WebRTC P2P: Cloudflare never sees your screen</li>
-            <li>— Argon2id password hashing, short-lived JWT tokens, per-key revocation</li>
+            <li>— Keyboard, mouse and clipboard go through Cloudflare Tunnel; so does the screen if a direct link fails</li>
+            <li>— PBKDF2-SHA256 password hashing, short-lived JWT tokens, per-key revocation</li>
             <li>— Host Agent listens on localhost only — no exposed ports on your router</li>
             <li>— Rate-limited: 5 failed auth attempts triggers a 15-minute lockout</li>
           </ul>

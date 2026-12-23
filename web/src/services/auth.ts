@@ -131,9 +131,8 @@ export async function setupOwner(username: string, password: string): Promise<Au
       const body = await res.json().catch(() => ({})) as { error?: string }
       return { ok: false, error: body.error ?? 'Setup failed.' }
     }
-    const tokens: AuthTokens = await res.json()
-    storeTokens(tokens)
-    return { ok: true }
+    // Setup only creates the account; tokens come from a normal sign-in
+    return login(username, password)
   } catch {
     return { ok: false, error: 'Connection failed.' }
   }
