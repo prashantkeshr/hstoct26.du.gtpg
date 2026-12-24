@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { checkEndpoint, login, loginWithKey, setupOwner, getEndpoint, setEndpoint } from '../services/auth'
 import { useAuthStore } from '../stores'
+import QrScanner from '../components/QrScanner'
 
 type Step = 'endpoint' | 'setup' | 'login' | 'key'
 
@@ -12,6 +13,7 @@ export default function Auth() {
 
   const [step, setStep] = useState<Step>('endpoint')
   const [endpointInput, setEndpointInput] = useState('')
+  const [scanning, setScanning] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -131,7 +133,14 @@ export default function Auth() {
           )}
 
           {/* Endpoint step */}
-          {step === 'endpoint' && (
+          {step === 'endpoint' && scanning && (
+            <QrScanner
+              onLink={(link) => { setEndpointInput(link); setScanning(false); setError('') }}
+              onClose={() => setScanning(false)}
+            />
+          )}
+
+          {step === 'endpoint' && !scanning && (
             <div className="space-y-4">
               <div>
                 <label className="label">Host Agent URL</label>
@@ -145,7 +154,7 @@ export default function Auth() {
                   autoFocus
                 />
                 <p className="mt-1.5 text-xs text-zinc-500">
-                  The tunnel URL shown in your Host Agent tray icon.
+                  Shown in the Dhurta Host window on your PC.
                 </p>
               </div>
               <button
@@ -154,6 +163,9 @@ export default function Auth() {
                 className="btn-primary w-full"
               >
                 {loading ? 'Connecting…' : 'Connect'}
+              </button>
+              <button type="button" onClick={() => setScanning(true)} className="btn-secondary w-full">
+                Scan QR code
               </button>
             </div>
           )}

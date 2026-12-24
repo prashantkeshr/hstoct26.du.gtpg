@@ -32,7 +32,7 @@ export default function Help() {
           <Section step={3} title="Install cloudflared">
             <p>The host agent uses Cloudflare Tunnel to expose the signaling server without opening any ports on your router.</p>
             <Code>winget install Cloudflare.cloudflared</Code>
-            <p>The Host Agent automatically starts a quick tunnel on launch. The tunnel URL appears in a balloon tip and is accessible via <em>right-click → Copy tunnel URL</em> on the tray icon.</p>
+            <p>The Host Agent automatically starts a quick tunnel on launch. The tunnel URL and a QR code for it appear in the Dhurta Host window on your PC.</p>
             <div className="card border-amber-500/20 bg-amber-500/5 mt-3">
               <p className="text-xs text-amber-300">
                 <strong>Named tunnel (optional, recommended)</strong> — a quick tunnel URL changes every restart.
@@ -45,7 +45,7 @@ export default function Help() {
           </Section>
 
           <Section step={4} title="First-time setup in the browser">
-            <p>Open this web app, click <strong>Connect</strong>, and paste your tunnel URL.</p>
+            <p>Open this web app and either tap <strong>Scan QR code</strong> or paste your tunnel URL, then click <strong>Connect</strong>.</p>
             <p>Because it's your first connection, you'll be prompted to create an owner account. Choose a strong password (12+ characters).</p>
           </Section>
 
