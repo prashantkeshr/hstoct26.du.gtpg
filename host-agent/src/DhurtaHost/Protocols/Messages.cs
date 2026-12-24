@@ -13,7 +13,8 @@ public enum ClientMessageType
     KeyDown, KeyUp,
     ClipboardGet, ClipboardSet,
     WebRtcOffer, WebRtcAnswer, IceCandidate,
-    Ping, Disconnect
+    Ping, Disconnect,
+    TextInput, FrameAck
 }
 
 public sealed class ClientMessage
@@ -37,7 +38,10 @@ public sealed class ClientMessage
     [JsonPropertyName("keyCode")] public int KeyCode { get; set; }
     [JsonPropertyName("modifiers")] public string[]? Modifiers { get; set; }
 
-    // Clipboard
+    // Sent with Auth by viewers that take binary frames and acknowledge them
+    [JsonPropertyName("binary")] public bool Binary { get; set; }
+
+    // Clipboard and typed text
     [JsonPropertyName("text")] public string? Text { get; set; }
 
     // WebRTC
@@ -69,7 +73,7 @@ public static class ServerMessage
     };
 
     public static string AuthOk(string sessionId, int w, int h) =>
-        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h });
+        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true });
 
     public static string AuthFail(string reason) =>
         Serialize(new { type = ServerMessageType.AuthFail, reason });

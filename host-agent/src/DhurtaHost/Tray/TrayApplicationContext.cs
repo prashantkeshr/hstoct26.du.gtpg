@@ -56,8 +56,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _form.QualityChanged += quality =>
         {
             _settings.Quality = quality;
-            var (fps, jpeg) = _settings.CaptureProfile;
-            _capture.Restart(fps, jpeg);
+            var (fps, jpeg, maxWidth) = _settings.CaptureProfile;
+            _capture.Restart(fps, jpeg, maxWidth);
         };
         _form.RetentionChanged += days => { _settings.HistoryDays = days; _accessLog.Prune(); Refresh(); };
         _form.DisconnectRequested += id => { _sessions.Disconnect(id); Refresh(); };
@@ -95,6 +95,8 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void Refresh()
     {
+        PowerKeeper.Set(_settings.RemoteAccess && _settings.KeepAwake);
+
         // Once an owner exists it stays, so stop querying the database
         if (!_hasOwner) _hasOwner = _db.HasOwner();
 
@@ -113,7 +115,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _hasOwner, _device.Self.Name, _device.Self.AgentVersion,
             _capture.ScreenWidth > 0 ? $"{_capture.ScreenWidth}×{_capture.ScreenHeight}" : "screen starting",
             _settings.AllowInput, _settings.AllowClipboard, _settings.StartWithWindows,
-            _settings.NotifyOnConnect, _settings.RecordHistory, _settings.HistoryDays, _settings.Quality,
+            _settings.NotifyOnConnect, _settings.RecordHistory, _settings.KeepAwake, _settings.HistoryDays, _settings.Quality,
             _sessions.Connections, _accessLog.Recent()));
     }
 
@@ -135,6 +137,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             case AgentOption.StartWithWindows: _settings.StartWithWindows = value; break;
             case AgentOption.NotifyOnConnect: _settings.NotifyOnConnect = value; break;
             case AgentOption.RecordHistory: _settings.RecordHistory = value; break;
+            case AgentOption.KeepAwake: _settings.KeepAwake = value; break;
         }
         Refresh();
     }
@@ -153,6 +156,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         _exiting = true;
         _refresh.Stop();
+        PowerKeeper.Set(false);
         _tray.Visible = false;
         _cts.Cancel();
         Application.Exit();

@@ -1,5 +1,7 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace DhurtaHost.Services;
@@ -20,6 +22,8 @@ public sealed class ScreenCaptureService : IDisposable
     private ImageCodecInfo? _jpegCodec;
     private EncoderParameters? _encoderParams;
     private byte[]? _lastFrameHash;
+    private int _maxWidth = 1600;
+    private int _busy;
     private bool _disposed;
 
     public event Action<byte[]>? FrameReady;
@@ -32,16 +36,17 @@ public sealed class ScreenCaptureService : IDisposable
         _log = log;
     }
 
-    public void Configure(int fps = 15, int jpegQuality = 70)
+    public void Configure(int fps = 15, int jpegQuality = 70, int maxWidth = 1600)
     {
+        _maxWidth = Math.Clamp(maxWidth, 640, 3840);
         _targetFps = Math.Clamp(fps, 1, 30);
         _jpegQuality = Math.Clamp(jpegQuality, 20, 95);
     }
 
-    public void Restart(int fps, int jpegQuality)
+    public void Restart(int fps, int jpegQuality, int maxWidth)
     {
         Stop();
-        Configure(fps, jpegQuality);
+        Configure(fps, jpegQuality, maxWidth);
         Start();
     }
 
@@ -85,6 +90,8 @@ public sealed class ScreenCaptureService : IDisposable
     private void CaptureFrame(object? _)
     {
         if (FrameReady is null) return; // no subscribers — skip work
+        // A slow capture must not pile up behind the timer
+        if (Interlocked.Exchange(ref _busy, 1) == 1) return;
 
         try
         {
@@ -99,10 +106,13 @@ public sealed class ScreenCaptureService : IDisposable
                 0, 0,
                 new Size(w, h),
                 CopyPixelOperation.SourceCopy);
+            DrawPointer(g);
+
+            using var scaled = w > _maxWidth ? Downscale(bmp, _maxWidth) : null;
 
             // Encode to JPEG
-            using var ms = new MemoryStream(capacity: w * h / 4);
-            bmp.Save(ms, _jpegCodec!, _encoderParams!);
+            using var ms = new MemoryStream(capacity: w * h / 8);
+            (scaled ?? bmp).Save(ms, _jpegCodec!, _encoderParams!);
             var jpeg = ms.ToArray();
 
             // Skip identical frames (desktop static)
@@ -117,7 +127,49 @@ public sealed class ScreenCaptureService : IDisposable
         {
             _log.LogWarning(ex, "Frame capture failed");
         }
+        finally
+        {
+            Volatile.Write(ref _busy, 0);
+        }
     }
+
+    private static Bitmap Downscale(Bitmap source, int width)
+    {
+        var target = new Bitmap(width, (int)((long)source.Height * width / source.Width), PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(target);
+        g.InterpolationMode = InterpolationMode.Bilinear;
+        g.PixelOffsetMode = PixelOffsetMode.HighSpeed;
+        g.DrawImage(source, 0, 0, target.Width, target.Height);
+        return target;
+    }
+
+    // Screen copies do not include the mouse pointer, so draw it on top
+    private static void DrawPointer(Graphics g)
+    {
+        var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+        if (!GetCursorInfo(ref info) || (info.Flags & 1) == 0) return;
+        if (!GetIconInfo(info.Cursor, out var icon)) return;
+
+        var x = info.X - icon.HotspotX - SystemInformation.VirtualScreen.Left;
+        var y = info.Y - icon.HotspotY - SystemInformation.VirtualScreen.Top;
+        if (icon.Mask != IntPtr.Zero) DeleteObject(icon.Mask);
+        if (icon.Color != IntPtr.Zero) DeleteObject(icon.Color);
+
+        var hdc = g.GetHdc();
+        try { DrawIconEx(hdc, x, y, info.Cursor, 0, 0, 0, IntPtr.Zero, 3); }
+        finally { g.ReleaseHdc(hdc); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorInfo { public int Size, Flags; public IntPtr Cursor; public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IconInfo { public int IsIcon, HotspotX, HotspotY; public IntPtr Mask, Color; }
+
+    [DllImport("user32.dll")] private static extern bool GetCursorInfo(ref CursorInfo info);
+    [DllImport("user32.dll")] private static extern bool GetIconInfo(IntPtr icon, out IconInfo info);
+    [DllImport("user32.dll")] private static extern bool DrawIconEx(IntPtr hdc, int x, int y, IntPtr icon, int width, int height, int step, IntPtr brush, int flags);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);
 
     private static ImageCodecInfo GetJpegCodec()
     {

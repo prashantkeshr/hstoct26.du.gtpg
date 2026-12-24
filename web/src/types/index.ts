@@ -60,12 +60,14 @@ export type ClientMessageType =
   | 'KeyDown' | 'KeyUp'
   | 'ClipboardGet' | 'ClipboardSet'
   | 'WebRtcOffer' | 'WebRtcAnswer' | 'IceCandidate'
-  | 'Ping' | 'Disconnect'
+  | 'Ping' | 'Disconnect' | 'TextInput' | 'FrameAck'
 
 export interface ServerMessage {
   type: string
   // AuthOk
   sessionId?: string
+  textInput?: boolean
+  drawsCursor?: boolean
   screenWidth?: number
   screenHeight?: number
   // AuthFail

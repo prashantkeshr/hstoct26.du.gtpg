@@ -55,8 +55,8 @@ public partial class Program
             settings.Load();
 
             var capture = host.Services.GetRequiredService<ScreenCaptureService>();
-            var (fps, jpegQuality) = settings.CaptureProfile;
-            capture.Configure(fps, jpegQuality);
+            var (fps, jpegQuality, maxWidth) = settings.CaptureProfile;
+            capture.Configure(fps, jpegQuality, maxWidth);
             capture.Start();
             host.Services.GetRequiredService<AccessLog>().Prune();
 
@@ -127,7 +127,7 @@ public partial class Program
 
         builder.WebHost.ConfigureKestrel(opts =>
         {
-            opts.Listen(IPAddress.Loopback, 8765);
+            opts.Listen(IPAddress.Loopback, builder.Configuration.GetValue("Port", 8765));
         });
 
         var app = builder.Build();

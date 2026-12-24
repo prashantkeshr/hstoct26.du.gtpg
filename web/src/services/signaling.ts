@@ -8,13 +8,15 @@ export class SignalingClient {
   private ws: WebSocket | null = null
   private onMessage: MessageHandler
   private onStateChange: StateHandler
+  private onFrame: (jpeg: ArrayBuffer) => void
   private pingInterval: number | null = null
   private reconnectTimeout: number | null = null
   private reconnectAttempts = 0
   private maxReconnectAttempts = 8
   private closed = false
 
-  constructor(onMessage: MessageHandler, onStateChange: StateHandler) {
+  constructor(onMessage: MessageHandler, onStateChange: StateHandler, onFrame: (jpeg: ArrayBuffer) => void) {
+    this.onFrame = onFrame
     this.onMessage = onMessage
     this.onStateChange = onStateChange
   }
@@ -33,6 +35,7 @@ export class SignalingClient {
 
     try {
       this.ws = new WebSocket(wsUrl)
+      this.ws.binaryType = 'arraybuffer'
     } catch {
       this.scheduleReconnect()
       return
@@ -40,10 +43,14 @@ export class SignalingClient {
 
     this.ws.onopen = () => {
       // Send auth as the first message (JWT in message body, not URL)
-      this.send({ type: 'Auth', token })
+      this.send({ type: 'Auth', token, binary: true })
     }
 
     this.ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        this.onFrame(ev.data)
+        return
+      }
       try {
         const msg = JSON.parse(ev.data as string) as ServerMessage
         if (msg.type === 'AuthOk') {
@@ -93,7 +100,7 @@ export class SignalingClient {
   private startPing(): void {
     this.pingInterval = window.setInterval(() => {
       this.send({ type: 'Ping' })
-    }, 20_000)
+    }, 5_000)
   }
 
   private stopPing(): void {

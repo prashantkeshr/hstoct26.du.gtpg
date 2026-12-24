@@ -14,6 +14,7 @@ public sealed class InputService
     private const uint KEYEVENTF_KEYDOWN = 0x0000;
     private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint KEYEVENTF_UNICODE = 0x0004;
     private const uint MOUSEEVENTF_MOVE = 0x0001;
     private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     private const uint MOUSEEVENTF_LEFTUP = 0x0004;
@@ -134,6 +135,22 @@ public sealed class InputService
             ki = new KEYBDINPUT { wVk = vk, dwFlags = flags }
         };
         Send(input);
+    }
+
+    public void TypeText(string text)
+    {
+        foreach (var c in text.Length > 2000 ? text[..2000] : text)
+        {
+            if (c == '\r') continue;
+            var (vk, scan, flags) = c switch
+            {
+                '\n' => ((ushort)0x0D, (ushort)0, 0u),
+                '\t' => ((ushort)0x09, (ushort)0, 0u),
+                _ => ((ushort)0, (ushort)c, KEYEVENTF_UNICODE),
+            };
+            Send(new INPUT { type = INPUT_KEYBOARD, ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags } });
+            Send(new INPUT { type = INPUT_KEYBOARD, ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags | KEYEVENTF_KEYUP } });
+        }
     }
 
     // ── P/Invoke ──────────────────────────────────────────────────────────────

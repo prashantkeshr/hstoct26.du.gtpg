@@ -9,10 +9,10 @@ public sealed record AgentStatus(
     bool RemoteAccess, bool TunnelInstalled, bool TunnelRunning, string? PublicUrl,
     bool HasOwner, string DeviceName, string Version, string Screen,
     bool AllowInput, bool AllowClipboard, bool StartWithWindows,
-    bool NotifyOnConnect, bool RecordHistory, int HistoryDays, int Quality,
+    bool NotifyOnConnect, bool RecordHistory, bool KeepAwake, int HistoryDays, int Quality,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History);
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory }
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
@@ -191,6 +191,8 @@ public sealed class MainForm : Form
             Text("Stored only on this PC: your account (password as a hash), access keys (as hashes), sessions and history. Clipboard text and screen pictures are not saved.", 8.5f, Muted),
             data,
             Heading("General"),
+            Option(AgentOption.KeepAwake, "Keep PC and screen awake while remote access is on"),
+            Text("Uses more battery. Closing the lid or pressing the power button still sleeps the PC.", 8.5f, Muted),
             Option(AgentOption.StartWithWindows, "Start with Windows"),
         ]);
         return page;
@@ -232,6 +234,7 @@ public sealed class MainForm : Form
         Set(AgentOption.StartWithWindows, s.StartWithWindows);
         Set(AgentOption.NotifyOnConnect, s.NotifyOnConnect);
         Set(AgentOption.RecordHistory, s.RecordHistory);
+        Set(AgentOption.KeepAwake, s.KeepAwake);
         if (!_quality.DroppedDown) _quality.SelectedIndex = s.Quality;
         if (!_retention.DroppedDown) _retention.SelectedIndex = Math.Max(0, Array.IndexOf(RetentionChoices, s.HistoryDays));
         _applying = false;

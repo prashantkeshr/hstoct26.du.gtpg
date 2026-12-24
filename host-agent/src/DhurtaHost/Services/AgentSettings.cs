@@ -14,6 +14,7 @@ public sealed class AgentSettings
     private volatile bool _allowClipboard = true;
     private volatile bool _notifyOnConnect = true;
     private volatile bool _recordHistory = true;
+    private volatile bool _keepAwake = true;
     private volatile int _historyDays = 30;
     private volatile int _quality = 1;
 
@@ -26,6 +27,7 @@ public sealed class AgentSettings
         _allowClipboard = _db.GetConfig("allow_clipboard") != "0";
         _notifyOnConnect = _db.GetConfig("notify_on_connect") != "0";
         _recordHistory = _db.GetConfig("record_history") != "0";
+        _keepAwake = _db.GetConfig("keep_awake") != "0";
         if (int.TryParse(_db.GetConfig("history_days"), out var days)) _historyDays = Math.Clamp(days, 1, 365);
         if (int.TryParse(_db.GetConfig("quality"), out var quality)) _quality = Math.Clamp(quality, 0, 2);
     }
@@ -60,6 +62,12 @@ public sealed class AgentSettings
         set { _recordHistory = value; Save("record_history", value); }
     }
 
+    public bool KeepAwake
+    {
+        get => _keepAwake;
+        set { _keepAwake = value; Save("keep_awake", value); }
+    }
+
     public int HistoryDays
     {
         get => _historyDays;
@@ -73,7 +81,8 @@ public sealed class AgentSettings
         set { _quality = value; _db.SetConfig("quality", value.ToString()); }
     }
 
-    public (int Fps, int Jpeg) CaptureProfile => _quality switch { 0 => (20, 50), 2 => (10, 85), _ => (15, 70) };
+    public (int Fps, int Jpeg, int MaxWidth) CaptureProfile =>
+        _quality switch { 0 => (24, 55, 1280), 2 => (12, 82, 2560), _ => (20, 65, 1600) };
 
     public bool StartWithWindows
     {

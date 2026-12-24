@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { SignalingClient } from '../services/signaling'
 import { getEndpoint, getAccessToken } from '../services/auth'
 import { useConnectionStore } from '../stores'
+import KeyboardBar from '../components/KeyboardBar'
+import Tips from '../components/Tips'
+import { createRemotePointer, type View } from '../services/remotePointer'
 import type { ServerMessage } from '../types'
 import { ServerMessageType } from '../types'
 
@@ -10,6 +13,8 @@ type ConnectionState = 'connecting' | 'auth' | 'streaming' | 'reconnecting' | 'e
 type IceServer = { urls: string; username?: string; credential?: string }
 // Stays under the agent's 64 KB WebSocket message limit
 const MAX_CLIPBOARD_MESSAGE_BYTES = 60_000
+// A small ring for the local pointer when the PC draws the real one into the picture
+const DOT_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Ccircle cx='5' cy='5' r='3' fill='%233b82f6' stroke='white'/%3E%3C/svg%3E") 5 5, default`
 
 export default function Workspace() {
   const { deviceId: _deviceId } = useParams<{ deviceId: string }>()
@@ -21,8 +26,86 @@ export default function Workspace() {
   const pcRef = useRef<RTCPeerConnection | null>(null)
   const stateRef = useRef<ConnectionState>('connecting')
   const pasteKeyRef = useRef(false)
-
   const [state, setState] = useState<ConnectionState>('connecting')
+  const screenRef = useRef({ width: 1920, height: 1080 })
+  const viewRef = useRef<View>({ scale: 1, x: 0, y: 0 })
+  const heldKeysRef = useRef(new Map<string, string>())
+  const framesRef = useRef(0)
+  const pingSentRef = useRef(0)
+
+  const [view, setViewState] = useState<View>(viewRef.current)
+  const [keyboard, setKeyboard] = useState(false)
+  const [tips, setTips] = useState(false)
+  const [toolbar, setToolbar] = useState(true)
+  const [fullscreen, setFullscreen] = useState(false)
+  const [features, setFeatures] = useState({ textInput: false, drawsCursor: false })
+  const [stats, setStats] = useState({ fps: 0, ping: 0 })
+
+  const send = useCallback((msg: Record<string, unknown>) => {
+    if (stateRef.current !== 'streaming') return
+    if (msg.type === 'Ping') pingSentRef.current = performance.now()
+    signalingRef.current?.send(msg)
+  }, [])
+
+  const setView = useCallback((next: View) => {
+    viewRef.current = next
+    setViewState(next)
+  }, [])
+
+  const pointer = useMemo(() => createRemotePointer({
+    send, setView, screen: () => screenRef.current, view: () => viewRef.current,
+  }), [send, setView])
+
+  // Decode off the main thread and size the canvas to the picture that arrived
+  const drawFrame = useCallback(async (data: ArrayBuffer | Blob) => {
+    try {
+      const bitmap = await createImageBitmap(data instanceof Blob ? data : new Blob([data], { type: 'image/jpeg' }))
+      const canvas = canvasRef.current
+      if (canvas) {
+        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+          canvas.width = bitmap.width
+          canvas.height = bitmap.height
+        }
+        canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
+        framesRef.current++
+      }
+      bitmap.close()
+    } catch { /* a damaged frame is skipped */ }
+  }, [])
+
+  // The PC sends the next frame only after this one is acknowledged, so delay cannot build up
+  const handleBinaryFrame = useCallback((jpeg: ArrayBuffer) => {
+    drawFrame(jpeg).finally(() => signalingRef.current?.send({ type: 'FrameAck' }))
+  }, [drawFrame])
+
+  useEffect(() => {
+    if (state !== 'streaming') return
+    let ticks = 0
+    const timer = window.setInterval(() => {
+      const fps = framesRef.current
+      framesRef.current = 0
+      setStats((s) => ({ ...s, fps }))
+      if (ticks++ % 3 === 0) send({ type: 'Ping' })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [state, send])
+
+  // Keys held when the window loses focus would stay pressed on the PC
+  useEffect(() => {
+    const release = () => {
+      heldKeysRef.current.forEach((key, code) => send({ type: 'KeyUp', key, code }))
+      heldKeysRef.current.clear()
+    }
+    const onFullscreen = () => setFullscreen(document.fullscreenElement !== null)
+    window.addEventListener('blur', release)
+    document.addEventListener('fullscreenchange', onFullscreen)
+    return () => {
+      window.removeEventListener('blur', release)
+      document.removeEventListener('fullscreenchange', onFullscreen)
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    }
+  }, [send])
+
   const setStateAndRef = useCallback((s: ConnectionState | ((prev: ConnectionState) => ConnectionState)) => {
     setState((prev) => {
       const next = typeof s === 'function' ? s(prev) : s
@@ -85,14 +168,7 @@ export default function Workspace() {
       const dc = event.channel
       dc.binaryType = 'arraybuffer'
       dc.onmessage = (e) => {
-        if (!(e.data instanceof ArrayBuffer)) return
-        const canvas = canvasRef.current
-        if (!canvas) return
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return
-        createImageBitmap(new Blob([e.data], { type: 'image/jpeg' }))
-          .then((bitmap) => { ctx.drawImage(bitmap, 0, 0); bitmap.close() })
-          .catch(() => {})
+        if (e.data instanceof ArrayBuffer) drawFrame(e.data)
       }
     }
 
@@ -114,38 +190,44 @@ export default function Workspace() {
     if (answer.sdp) {
       signalingRef.current?.send({ type: 'WebRtcAnswer', sdp: answer.sdp })
     }
-  }, [])
+  }, [drawFrame])
 
   const handleMessage = useCallback((msg: ServerMessage) => {
     switch (msg.type) {
       case ServerMessageType.AuthOk:
+        setFeatures({ textInput: !!msg.textInput, drawsCursor: !!msg.drawsCursor })
         setStateAndRef('auth')
         break
 
       case ServerMessageType.ScreenInfo: {
-        const w = msg.screenWidth ?? msg.width ?? 1920
-        const h = msg.screenHeight ?? msg.height ?? 1080
-        setScreenDimensions(w, h)
+        const width = msg.screenWidth ?? msg.width ?? 1920
+        const height = msg.screenHeight ?? msg.height ?? 1080
+        screenRef.current = { width, height }
+        setScreenDimensions(width, height)
         if (canvasRef.current) {
-          canvasRef.current.width = w
-          canvasRef.current.height = h
+          canvasRef.current.width = width
+          canvasRef.current.height = height
         }
         setStateAndRef('streaming')
         setShowOverlay(false)
         break
       }
 
-      // WebSocket JPEG fallback — active while WebRTC is negotiating or TURN is needed
-      case ServerMessageType.Frame: {
-        const canvas = canvasRef.current
-        if (!canvas || !msg.data) break
-        const ctx = canvas.getContext('2d')
-        if (!ctx) break
-        const img = new Image()
-        img.onload = () => ctx.drawImage(img, 0, 0)
-        img.src = `data:image/jpeg;base64,${msg.data}`
+      // Older Dhurta Host versions send the picture as text
+      case ServerMessageType.Frame:
+        if (msg.data) {
+          const bytes = Uint8Array.from(atob(msg.data), (c) => c.charCodeAt(0))
+          drawFrame(new Blob([bytes], { type: 'image/jpeg' }))
+        }
         break
-      }
+
+      case ServerMessageType.Pong:
+        if (pingSentRef.current) {
+          const ping = Math.round(performance.now() - pingSentRef.current)
+          pingSentRef.current = 0
+          setStats((s) => ({ ...s, ping }))
+        }
+        break
 
       // WebRTC signaling — iceServers from the offer override the defaults
       case ServerMessageType.WebRtcOffer:
@@ -178,7 +260,7 @@ export default function Workspace() {
         setErrorMsg(msg.message ?? 'An error occurred.')
         break
     }
-  }, [setScreenDimensions, initWebRtc, showToast, setStateAndRef])
+  }, [setScreenDimensions, initWebRtc, showToast, setStateAndRef, drawFrame])
 
   useEffect(() => {
     const ep = getEndpoint()
@@ -190,7 +272,7 @@ export default function Workspace() {
 
     setStatus('connecting')
 
-    const sc = new SignalingClient(handleMessage, handleStateChange)
+    const sc = new SignalingClient(handleMessage, handleStateChange, handleBinaryFrame)
     signalingRef.current = sc
     sc.connect()
 
@@ -227,69 +309,71 @@ export default function Workspace() {
       pcRef.current = null
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     }
-  }, [navigate, handleMessage, handleStateChange, setStatus, showToast])
-
-  // Forward pointer events
-  const sendPointer = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
-    const sc = signalingRef.current
-    if (!sc || state !== 'streaming') return
-    const canvas = canvasRef.current!
-    const rect = canvas.getBoundingClientRect()
-    const scaleX = canvas.width / rect.width
-    const scaleY = canvas.height / rect.height
-    const x = Math.round((e.clientX - rect.left) * scaleX)
-    const y = Math.round((e.clientY - rect.top) * scaleY)
-    sc.send({ type: 'MouseMove', x, y })
-  }, [state])
-
-  const sendMouseButton = useCallback((e: React.MouseEvent<HTMLCanvasElement>, down: boolean) => {
-    const sc = signalingRef.current
-    if (!sc || state !== 'streaming') return
-    e.preventDefault()
-    // preventDefault also blocks the focus change that keyboard input needs
-    if (down) e.currentTarget.focus()
-    const buttonName = (['left', 'middle', 'right'] as const)[e.button] ?? 'left'
-    sc.send({ type: 'MouseButton', button: buttonName, down })
-  }, [state])
-
-  const sendScroll = useCallback((e: React.WheelEvent<HTMLCanvasElement>, ) => {
-    const sc = signalingRef.current
-    if (!sc || state !== 'streaming') return
-    e.preventDefault()
-    sc.send({ type: 'MouseScroll', deltaX: e.deltaX, deltaY: e.deltaY })
-  }, [state])
+  }, [navigate, handleMessage, handleStateChange, handleBinaryFrame, setStatus, showToast])
 
   const sendKey = useCallback((e: React.KeyboardEvent, down: boolean) => {
-    const sc = signalingRef.current
-    if (!sc || state !== 'streaming') return
+    if (stateRef.current !== 'streaming') return
     // Leave Ctrl/Cmd+V to the browser so it fires the paste event
     if (down && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
       pasteKeyRef.current = true
       return
     }
     e.preventDefault()
-    sc.send({ type: down ? 'KeyDown' : 'KeyUp', key: e.key, code: e.code })
-  }, [state])
+    if (down) heldKeysRef.current.set(e.code, e.key)
+    else heldKeysRef.current.delete(e.code)
+    send({ type: down ? 'KeyDown' : 'KeyUp', key: e.key, code: e.code })
+  }, [send])
+
+  const toggleFullscreen = async () => {
+    const keys = (navigator as Navigator & { keyboard?: { lock?: () => Promise<void>; unlock?: () => void } }).keyboard
+    if (document.fullscreenElement) {
+      keys?.unlock?.()
+      await document.exitFullscreen()
+      return
+    }
+    if (!containerRef.current?.requestFullscreen) {
+      showToast('This browser has no full screen. Add the page to your Home Screen instead.')
+      return
+    }
+    await containerRef.current.requestFullscreen()
+    // Lets Alt+Tab and the Windows key reach the PC where the browser supports it
+    keys?.lock?.().catch(() => {})
+    const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }
+    orientation.lock?.('landscape').catch(() => {})
+  }
+
+  const disconnect = () => {
+    signalingRef.current?.disconnect()
+    setStateAndRef('closed')
+    navigate('/dashboard')
+  }
+
+  const toolButton = 'shrink-0 h-8 px-2.5 rounded-md text-xs text-zinc-200 hover:bg-surface-3'
 
   return (
-    <div
-      ref={containerRef}
-      className="relative w-full h-screen bg-black flex items-center justify-center overflow-hidden"
-      tabIndex={-1}
-    >
-      {/* Canvas */}
-      <canvas
-        ref={canvasRef}
-        className={`max-w-full max-h-full object-contain cursor-none ${state !== 'streaming' ? 'opacity-0' : 'opacity-100'}`}
-        onPointerMove={sendPointer}
-        onMouseDown={(e) => sendMouseButton(e, true)}
-        onMouseUp={(e) => sendMouseButton(e, false)}
-        onWheel={sendScroll}
-        onContextMenu={(e) => e.preventDefault()}
-        onKeyDown={(e) => sendKey(e, true)}
-        onKeyUp={(e) => sendKey(e, false)}
-        tabIndex={0}
-      />
+    <div ref={containerRef} className="relative w-full h-[100dvh] bg-black flex flex-col overflow-hidden" tabIndex={-1}>
+      {/* Picture */}
+      <div className="relative flex-1 min-h-0 overflow-hidden">
+        <div className="w-full h-full" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
+          <canvas
+            ref={canvasRef}
+            className={`w-full h-full object-contain touch-none select-none outline-none ${state !== 'streaming' ? 'opacity-0' : 'opacity-100'}`}
+            style={{ cursor: features.drawsCursor ? DOT_CURSOR : 'default', WebkitTouchCallout: 'none' }}
+            onPointerDown={pointer.down}
+            onPointerMove={pointer.move}
+            onPointerUp={pointer.up}
+            onPointerCancel={pointer.cancel}
+            onWheel={pointer.wheel}
+            onContextMenu={(e) => e.preventDefault()}
+            onKeyDown={(e) => sendKey(e, true)}
+            onKeyUp={(e) => sendKey(e, false)}
+            tabIndex={0}
+          />
+        </div>
+      </div>
+
+      {keyboard && state === 'streaming' && <KeyboardBar send={send} canType={features.textInput} />}
+      {tips && <Tips onClose={() => setTips(false)} />}
 
       {/* Overlay */}
       {showOverlay && (
@@ -337,34 +421,35 @@ export default function Workspace() {
 
       {/* Clipboard toast */}
       {clipboardToast && (
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-zinc-800 text-zinc-100 text-xs px-3 py-1.5 rounded-full shadow-lg pointer-events-none transition-opacity">
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-40 bg-zinc-800 text-zinc-100 text-xs px-3 py-1.5 rounded-full shadow-lg pointer-events-none">
           {clipboardToast}
         </div>
       )}
 
-      {/* Top bar (streaming mode) */}
+      {/* Toolbar: always reachable, since touch screens cannot hover */}
       {state === 'streaming' && (
-        <div className="absolute top-0 inset-x-0 h-8 bg-black/40 backdrop-blur-sm flex items-center px-4 gap-4 opacity-0 hover:opacity-100 transition-opacity duration-200">
-          <span className="text-xs text-zinc-300 font-medium flex-1">Dhurta Host</span>
-          <span className="status-dot bg-green-400" />
-          <span className="text-xs text-zinc-400">Connected</span>
-          <button
-            title="Copy text from host clipboard to your clipboard"
-            onClick={() => signalingRef.current?.send({ type: 'ClipboardGet' })}
-            className="text-xs text-zinc-400 hover:text-zinc-100 transition-colors"
-          >
-            Copy
-          </button>
-          <button
-            onClick={() => {
-              signalingRef.current?.disconnect()
-              setStateAndRef('closed')
-              navigate('/dashboard')
-            }}
-            className="text-xs text-zinc-400 hover:text-red-400 transition-colors ml-2"
-          >
-            Disconnect
-          </button>
+        <div className="absolute top-2 inset-x-2 z-20 flex justify-center pointer-events-none">
+          <div className="pointer-events-auto max-w-full flex flex-wrap justify-center items-center gap-1 rounded-lg bg-surface-1/90 border border-border px-1.5 py-1">
+            {toolbar && (
+              <>
+                <span className="shrink-0 px-1.5 text-[11px] text-zinc-400 tabular-nums">
+                  <span className="status-dot bg-green-400 mr-1.5" />
+                  {stats.ping ? `${stats.ping} ms` : 'Connected'} · {stats.fps} fps
+                </span>
+                <button type="button" className={toolButton} aria-pressed={keyboard} onClick={() => setKeyboard((k) => !k)}>Keyboard</button>
+                <button type="button" className={toolButton} onClick={() => toggleFullscreen().catch(() => {})}>
+                  {fullscreen ? 'Exit full screen' : 'Full screen'}
+                </button>
+                {view.scale > 1 && <button type="button" className={toolButton} onClick={() => setView({ scale: 1, x: 0, y: 0 })}>Fit</button>}
+                <button type="button" className={toolButton} title="Copy the PC's clipboard to this device" onClick={() => send({ type: 'ClipboardGet' })}>Copy</button>
+                <button type="button" className={toolButton} onClick={() => setTips(true)}>Tips</button>
+                <button type="button" className={`${toolButton} !text-red-400`} onClick={disconnect}>Disconnect</button>
+              </>
+            )}
+            <button type="button" className={toolButton} aria-expanded={toolbar} onClick={() => setToolbar((t) => !t)}>
+              {toolbar ? 'Hide' : 'Menu'}
+            </button>
+          </div>
         </div>
       )}
     </div>

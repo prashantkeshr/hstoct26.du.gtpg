@@ -1,7 +1,6 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Channels;
 using DhurtaHost.Protocols;
 using DhurtaHost.Services;
 using DhurtaHost.Tray;
@@ -12,7 +11,10 @@ public sealed class WebSocketHandler
 {
     private const int AuthTimeoutSeconds = 8;
     private const int MaxMessageBytes = 65_536;
-    private const int FrameChannelCapacity = 2;
+    private const int MaxFramesInFlight = 2;
+
+    // A WebSocket allows one send at a time; frames, pongs and clipboard replies share it
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WebSocket, SemaphoreSlim> SendLocks = new();
 
     private readonly AuthService _auth;
     private readonly DatabaseService _db;
@@ -134,46 +136,31 @@ public sealed class WebSocketHandler
             // ── Step 4: create WebRTC session and send offer ───────────────
             session = await _webRtc.CreateSessionAsync(sessionId);
 
-            // Unbounded channel for ICE candidates and other signaling messages
-            var sigChannel = Channel.CreateUnbounded<string>(new UnboundedChannelOptions
-            {
-                SingleWriter = false,
-                SingleReader = true,
-            });
-            session.SignalingMessageReady += sigMsg => sigChannel.Writer.TryWrite(sigMsg);
+            var outbox = new Outbox(msg.Binary ? MaxFramesInFlight : int.MaxValue);
+            session.SignalingMessageReady += outbox.Signal;
 
             string offerSdp = await session.InitAsync();
             await SendTextAsync(ws, ServerMessage.WebRtcOffer(offerSdp, _webRtc.IceServers), ct);
 
             // ── Step 5: frame routing ─────────────────────────────────────
-            // While DataChannel is not open: queue JPEG in frameChannel → send as base64 over WS.
-            // Once DataChannel opens: send binary JPEG directly over DataChannel (no WS overhead).
-            var frameChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(FrameChannelCapacity)
-            {
-                FullMode = BoundedChannelFullMode.DropOldest,
-                SingleWriter = false,
-                SingleReader = true,
-            });
-
+            // DataChannel when it is open, otherwise the WebSocket. Only the newest
+            // unsent frame is kept, so a slow link shows fewer frames instead of old ones.
             void OnFrame(byte[] jpeg)
             {
-                if (!session.SendFrame(jpeg))
-                    frameChannel.Writer.TryWrite(jpeg);
+                if (!session.SendFrame(jpeg)) outbox.Frame(jpeg);
             }
             _capture.FrameReady += OnFrame;
 
             // ── Step 6: run send + receive loops concurrently ─────────────
             using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
-            var sendLoop = SendLoopAsync(ws, frameChannel.Reader, sigChannel.Reader, loopCts.Token);
-            var recvLoop = ReceiveLoopAsync(ws, sessionId, session, loopCts.Token);
+            var sendLoop = SendLoopAsync(ws, outbox, msg.Binary, loopCts.Token);
+            var recvLoop = ReceiveLoopAsync(ws, sessionId, session, outbox, loopCts.Token);
 
             await Task.WhenAny(sendLoop, recvLoop);
             loopCts.Cancel();
 
             _capture.FrameReady -= OnFrame;
-            frameChannel.Writer.TryComplete();
-            sigChannel.Writer.TryComplete();
 
             await Task.WhenAll(
                 sendLoop.ContinueWith(_ => { }, TaskContinuationOptions.None),
@@ -200,42 +187,56 @@ public sealed class WebSocketHandler
 
     // ── Combined send loop: drains signaling first, then frames ──────────────────
 
-    private static async Task SendLoopAsync(
-        WebSocket ws,
-        ChannelReader<byte[]> frames,
-        ChannelReader<string> signaling,
-        CancellationToken ct)
+    private sealed class Outbox(int credits)
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _signals = new();
+        private readonly SemaphoreSlim _wake = new(0);
+        private byte[]? _frame;
+        private int _credits = credits;
+
+        public void Signal(string message) { _signals.Enqueue(message); _wake.Release(); }
+        public void Frame(byte[] jpeg) { Interlocked.Exchange(ref _frame, jpeg); _wake.Release(); }
+        public void Ack() { Interlocked.Increment(ref _credits); _wake.Release(); }
+
+        public Task WaitAsync(CancellationToken ct) => _wake.WaitAsync(ct);
+        public bool TryTakeSignal(out string message) => _signals.TryDequeue(out message!);
+
+        public byte[]? TakeFrame()
+        {
+            if (Volatile.Read(ref _credits) <= 0) return null;
+            var frame = Interlocked.Exchange(ref _frame, null);
+            if (frame is not null) Interlocked.Decrement(ref _credits);
+            return frame;
+        }
+    }
+
+    private static async Task SendLoopAsync(WebSocket ws, Outbox outbox, bool binary, CancellationToken ct)
     {
         try
         {
-            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            while (ws.State == WebSocketState.Open)
             {
-                // Drain all pending signaling messages first (ICE candidates have priority)
-                while (signaling.TryRead(out var sigMsg))
-                    await SendTextAsync(ws, sigMsg, ct);
+                await outbox.WaitAsync(ct);
 
-                // Send one JPEG frame over WS if available (DataChannel fallback path)
-                if (frames.TryRead(out var jpeg))
-                {
-                    await SendTextAsync(ws, ServerMessage.Frame(Convert.ToBase64String(jpeg)), ct);
-                    continue;
-                }
+                while (outbox.TryTakeSignal(out var signal))
+                    await SendTextAsync(ws, signal, ct);
 
-                // Nothing ready — wait for either channel to have data
-                var sigWait = signaling.WaitToReadAsync(ct).AsTask();
-                var frameWait = frames.WaitToReadAsync(ct).AsTask();
-                await Task.WhenAny(sigWait, frameWait);
+                var jpeg = outbox.TakeFrame();
+                if (jpeg is null) continue;
+
+                if (binary) await SendAsync(ws, jpeg, WebSocketMessageType.Binary, ct);
+                else await SendTextAsync(ws, ServerMessage.Frame(Convert.ToBase64String(jpeg)), ct);
             }
         }
         catch (OperationCanceledException) { }
         catch (WebSocketException) { }
-        catch (Exception ex) when (ex is ChannelClosedException or ObjectDisposedException) { }
+        catch (ObjectDisposedException) { }
     }
 
     // ── Receive loop ──────────────────────────────────────────────────────────────
 
     private async Task ReceiveLoopAsync(
-        WebSocket ws, string sessionId, WebRtcSession? session, CancellationToken ct)
+        WebSocket ws, string sessionId, WebRtcSession? session, Outbox outbox, CancellationToken ct)
     {
         try
         {
@@ -247,7 +248,8 @@ public sealed class WebSocketHandler
                 var clientMsg = ParseMessage(text);
                 if (clientMsg is null) continue;
 
-                await RouteMessageAsync(ws, clientMsg, sessionId, session, ct);
+                if (clientMsg.Type == ClientMessageType.FrameAck) outbox.Ack();
+                else await RouteMessageAsync(ws, clientMsg, sessionId, session, ct);
             }
         }
         catch (OperationCanceledException) { }
@@ -262,7 +264,8 @@ public sealed class WebSocketHandler
     {
         // Preferences set in the desktop window
         if (!_settings.AllowInput && msg.Type is ClientMessageType.MouseMove or ClientMessageType.MouseButton
-                or ClientMessageType.MouseScroll or ClientMessageType.KeyDown or ClientMessageType.KeyUp)
+                or ClientMessageType.MouseScroll or ClientMessageType.KeyDown or ClientMessageType.KeyUp
+                or ClientMessageType.TextInput)
             return;
         if (!_settings.AllowClipboard && msg.Type is ClientMessageType.ClipboardGet or ClientMessageType.ClipboardSet)
             return;
@@ -312,6 +315,10 @@ public sealed class WebSocketHandler
                 _input.KeyEvent(msg.Key, msg.Code, down: false);
                 break;
 
+            case ClientMessageType.TextInput:
+                if (!string.IsNullOrEmpty(msg.Text)) _input.TypeText(msg.Text);
+                break;
+
             // Clipboard can be locked by another app; that must not end the session
             case ClientMessageType.ClipboardGet:
             {
@@ -357,11 +364,18 @@ public sealed class WebSocketHandler
         }
     }
 
-    private static async Task SendTextAsync(WebSocket ws, string text, CancellationToken ct)
+    private static Task SendTextAsync(WebSocket ws, string text, CancellationToken ct) =>
+        SendAsync(ws, Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, ct);
+
+    private static async Task SendAsync(WebSocket ws, byte[] bytes, WebSocketMessageType type, CancellationToken ct)
     {
-        if (ws.State != WebSocketState.Open) return;
-        var bytes = Encoding.UTF8.GetBytes(text);
-        await ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct);
+        var gate = SendLocks.GetValue(ws, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            if (ws.State == WebSocketState.Open) await ws.SendAsync(bytes, type, true, ct);
+        }
+        finally { gate.Release(); }
     }
 
     private static ClientMessage? ParseMessage(string text)
