@@ -17,6 +17,15 @@ public sealed class RateLimiterService : IDisposable
     private readonly ConcurrentDictionary<BucketKey, Bucket> _buckets = new();
     private readonly System.Threading.Timer _cleanupTimer;
 
+    private readonly Queue<DateTime> _failures = new();
+    private DateTime _allLockedUntil = DateTime.MinValue;
+
+    /// <summary>True after 20 failures from any addresses within 15 minutes.</summary>
+    public bool IsSignInLocked
+    {
+        get { lock (_failures) return DateTime.UtcNow < _allLockedUntil; }
+    }
+
     public RateLimiterService()
     {
         _cleanupTimer = new System.Threading.Timer(_ => Cleanup(), null,
@@ -51,6 +60,17 @@ public sealed class RateLimiterService : IDisposable
     // Call after a failed auth attempt; returns false (deny) after 5 failures
     public bool RecordAuthFailure(string ip)
     {
+        lock (_failures)
+        {
+            _failures.Enqueue(DateTime.UtcNow);
+            while (_failures.Peek() < DateTime.UtcNow.AddMinutes(-15)) _failures.Dequeue();
+            if (_failures.Count >= 20)
+            {
+                _allLockedUntil = DateTime.UtcNow.AddMinutes(15);
+                _failures.Clear();
+            }
+        }
+
         var key = new BucketKey(ip, "auth");
         var bucket = _buckets.GetOrAdd(key, _ => new Bucket());
         lock (bucket)

@@ -77,19 +77,24 @@ export async function checkEndpoint(endpointUrl: string): Promise<CheckResult> {
 
 interface AuthResult {
   ok: boolean
+  needsCode?: boolean
   error?: string
 }
 
-export async function login(username: string, password: string): Promise<AuthResult> {
+export async function login(username: string, password: string, code?: string): Promise<AuthResult> {
   try {
     const res = await fetch(ep('/api/auth/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, code }),
       signal: AbortSignal.timeout(10_000),
     })
     if (res.status === 429) return { ok: false, error: 'Too many attempts. Wait 15 minutes.' }
-    if (res.status === 401) return { ok: false, error: 'Invalid username or password.' }
+    if (res.status === 401) {
+      const body = await res.json().catch(() => ({})) as { needsCode?: boolean }
+      if (body.needsCode) return { ok: false, needsCode: true }
+      return { ok: false, error: code ? 'Wrong password or code.' : 'Invalid username or password.' }
+    }
     if (!res.ok) return { ok: false, error: 'Login failed. Check your connection.' }
     const tokens: AuthTokens = await res.json()
     storeTokens(tokens)

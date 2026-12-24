@@ -106,6 +106,7 @@ public partial class Program
         var builder = WebApplication.CreateBuilder(args);
 
         builder.Services.AddSingleton<DatabaseService>();
+        builder.Services.AddSingleton<SecurityService>();
         builder.Services.AddSingleton<AuthService>();
         builder.Services.AddSingleton<DeviceService>();
         builder.Services.AddSingleton<ScreenCaptureService>();

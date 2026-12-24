@@ -11,9 +11,10 @@ public sealed record AgentStatus(
     bool AllowInput, bool AllowClipboard, bool StartWithWindows,
     bool NotifyOnConnect, bool RecordHistory, bool KeepAwake, int HistoryDays, int Quality,
     bool AllowAudio, bool AllowFiles, IReadOnlyList<SharedFile> Shared,
+    bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History);
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles }
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
@@ -69,6 +70,15 @@ public sealed class MainForm : Form
     public event Action<string[]>? ShareRequested;
     public event Action? StopSharingRequested;
     public event Action? OpenReceivedRequested;
+    public event Action? ChangePasswordRequested;
+    public event Action? TwoFactorRequested;
+    public event Action? ForgetDevicesRequested;
+
+    private readonly Label _twoFactorState = Text("", 9.5f, Ink);
+    private readonly Label _trustedState = Text("", 9.5f, Ink);
+    private readonly Button _twoFactor = ActionButton("Turn on two-step sign-in", Accent);
+    private readonly Button _forget = ActionButton("Forget trusted devices", Card);
+    private readonly Button _password = ActionButton("Change password…", Card);
 
     public static Icon AppIcon(Size size)
     {
@@ -93,9 +103,9 @@ public sealed class MainForm : Form
 
         var tabs = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(17, 10, 0, 0), WrapContents = false };
         var host = new Panel { Dock = DockStyle.Fill };
-        foreach (var (name, page) in new[] { ("Connect", ConnectPage()), ("Devices", DevicesPage()), ("Files", FilesPage()), ("Settings", SettingsPage()) })
+        foreach (var (name, page) in new[] { ("Connect", ConnectPage()), ("Devices", DevicesPage()), ("Files", FilesPage()), ("Security", SecurityPage()), ("Settings", SettingsPage()) })
         {
-            var tab = new Button { Text = name, Width = 110, Height = 30, Margin = new Padding(3, 0, 3, 0) };
+            var tab = new Button { Text = name, Width = 98, Height = 30, Margin = new Padding(3, 0, 3, 0) };
             Style(tab, Card);
             var scroller = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
             scroller.Controls.Add(page);
@@ -196,6 +206,29 @@ public sealed class MainForm : Form
         return page;
     }
 
+    private Control SecurityPage()
+    {
+        var page = Page();
+        _twoFactor.Click += (_, _) => TwoFactorRequested?.Invoke();
+        _forget.Click += (_, _) =>
+        {
+            if (Confirm("Forget every trusted device? Each will need your approval again.")) ForgetDevicesRequested?.Invoke();
+        };
+        _password.Click += (_, _) => ChangePasswordRequested?.Invoke();
+
+        page.Controls.AddRange([
+            Heading("Who gets in"),
+            Option(AgentOption.AskBeforeConnect, "Ask me before a device connects"),
+            Text("Turn this off only if you must connect while nobody is at the PC and you have not trusted your device.", 8.5f, Muted),
+            _trustedState, _forget,
+            Heading("Two-step sign-in"), _twoFactorState, _twoFactor,
+            Text("Adds a code from your phone to the password. Access keys are not asked for it, so guard them like passwords.", 8.5f, Muted),
+            Heading("Password"), _password,
+            Text("Clicks and typing from a connected device are ignored in this window. Someone you give control still controls the rest of the PC, so accept only people you trust.", 8.5f, Muted),
+        ]);
+        return page;
+    }
+
     private Control SettingsPage()
     {
         var page = Page();
@@ -267,6 +300,13 @@ public sealed class MainForm : Form
         Set(AgentOption.KeepAwake, s.KeepAwake);
         Set(AgentOption.AllowAudio, s.AllowAudio);
         Set(AgentOption.AllowFiles, s.AllowFiles);
+        Set(AgentOption.AskBeforeConnect, s.AskBeforeConnect);
+        _twoFactorState.Text = s.TwoFactor ? "On" : "Off";
+        _twoFactorState.ForeColor = s.TwoFactor ? Good : Warn;
+        _twoFactor.Text = s.TwoFactor ? "Turn off two-step sign-in" : "Turn on two-step sign-in…";
+        _twoFactor.Enabled = _password.Enabled = s.HasOwner;
+        _trustedState.Text = $"Trusted devices: {s.TrustedDevices}";
+        _forget.Enabled = s.TrustedDevices > 0;
         Fill(_shared, ref _sharedShown, s.Shared.Select(f =>
             (Tag: f.Id, Cells: new object[] { f.Name, f.Size < 1024 * 1024 ? $"{f.Size / 1024.0:0} KB" : $"{f.Size / 1048576.0:0.0} MB" })));
         if (!_quality.DroppedDown) _quality.SelectedIndex = s.Quality;
@@ -325,7 +365,7 @@ public sealed class MainForm : Form
         return box;
     }
 
-    private bool Confirm(string question) =>
+    public bool Confirm(string question) =>
         MessageBox.Show(this, question, "Dhurta Host", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
             MessageBoxDefaultButton.Button2) == DialogResult.Yes;
 

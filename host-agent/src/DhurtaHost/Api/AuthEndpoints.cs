@@ -37,11 +37,11 @@ public static class AuthEndpoints
 
         // ── Login ─────────────────────────────────────────────────────────
         group.MapPost("/login", async (LoginRequest req, DatabaseService db,
-            AuthService auth, DeviceService device, RateLimiterService limiter, AccessLog log, HttpContext ctx) =>
+            AuthService auth, DeviceService device, RateLimiterService limiter, AccessLog log, SecurityService security, HttpContext ctx) =>
         {
             var ip = GetClientIp(ctx);
 
-            if (limiter.IsAuthLocked(ip))
+            if (limiter.IsAuthLocked(ip) || limiter.IsSignInLocked)
                 return Results.StatusCode(429);
 
             if (string.IsNullOrEmpty(req.Username) || string.IsNullOrEmpty(req.Password))
@@ -50,6 +50,15 @@ public static class AuthEndpoints
             var user = db.GetUserByUsername(req.Username.Trim().ToLowerInvariant());
             if (user is null || !auth.VerifyPassword(req.Password, user.PasswordHash))
                 return AuthFailure(limiter, ip, log, ctx);
+
+            // The password was right; ask for the second step
+            if (security.TwoFactorOn)
+            {
+                if (string.IsNullOrWhiteSpace(req.Code))
+                    return Results.Json(new { needsCode = true }, statusCode: 401);
+                if (!security.VerifyCode(req.Code))
+                    return AuthFailure(limiter, ip, log, ctx);
+            }
 
             var (accessToken, refreshToken, session) =
                 auth.IssueTokens(user, device.Self.Id, ip);
@@ -71,7 +80,7 @@ public static class AuthEndpoints
         {
             var ip = GetClientIp(ctx);
 
-            if (limiter.IsAuthLocked(ip))
+            if (limiter.IsAuthLocked(ip) || limiter.IsSignInLocked)
                 return Results.StatusCode(429);
 
             if (string.IsNullOrEmpty(req.Key))
@@ -102,6 +111,7 @@ public static class AuthEndpoints
 
             var (accessToken, refreshToken, session) =
                 auth.IssueTokens(owner, device.Self.Id, ip);
+            session.KeyId = matchedKey.Id;
             db.InsertSession(session);
             log.Add("Signed in", ClientInfo.From(ctx));
 
@@ -142,6 +152,10 @@ public static class AuthEndpoints
 
             var (newAccessToken, newRefreshToken, newSession) =
                 auth.IssueTokens(user, device.Self.Id, ip);
+            // Renewing never extends the sign-in beyond its first expiry
+            newSession.ExpiresAt = session.ExpiresAt;
+            newSession.KeyId = session.KeyId;
+            newSession.Approval = session.Approval;
             db.InsertSession(newSession);
 
             return Results.Ok(new
@@ -205,12 +219,13 @@ public static class AuthEndpoints
 
         // ── Revoke access key ─────────────────────────────────────────────
         group.MapDelete("/keys/{id}", (string id, DatabaseService db,
-            AuthService auth, HttpContext ctx) =>
+            AuthService auth, DhurtaHost.Handlers.WebSocketHandler sessions, HttpContext ctx) =>
         {
             var principal = ValidateRequest(ctx, auth, db);
             if (principal is null) return Results.Unauthorized();
 
             db.RevokeAccessKey(id);
+            sessions.DisconnectSessions(db.RevokeKeySessions(id));
             return Results.Ok(new { message = "Key revoked." });
         });
     }
@@ -247,7 +262,7 @@ public static class AuthEndpoints
 // ── Request DTOs ──────────────────────────────────────────────────────────────
 
 public record SetupRequest(string Username, string Password);
-public record LoginRequest(string Username, string Password);
+public record LoginRequest(string Username, string Password, string? Code = null);
 public record AccessKeyLoginRequest(string Key);
 public record RefreshRequest(string? AccessToken, string RefreshToken);
 public record LogoutRequest(string? SessionId);

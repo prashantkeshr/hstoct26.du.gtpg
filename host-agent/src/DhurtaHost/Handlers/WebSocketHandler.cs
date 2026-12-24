@@ -32,14 +32,22 @@ public sealed class WebSocketHandler
     private readonly AudioService _audio;
     private readonly FileTransferService _files;
 
+    private readonly SecurityService _security;
+    private readonly SemaphoreSlim _asking = new(1, 1);
+    private int _waiting;
+
     public event Action<LiveConnection>? DeviceConnected;
+
+    /// <summary>Shows the question on the PC. With nothing to show it, untrusted devices are refused.</summary>
+    public Func<ClientInfo, CancellationToken, Task<Approval>>? Approver { get; set; }
 
     public WebSocketHandler(
         AuthService auth, DatabaseService db, RateLimiterService limiter,
         ScreenCaptureService capture, InputService input, WebRtcService webRtc,
         ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, AudioService audio,
-        FileTransferService files, ILogger<WebSocketHandler> log)
+        FileTransferService files, SecurityService security, ILogger<WebSocketHandler> log)
     {
+        _security = security;
         _auth = auth;
         _db = db;
         _limiter = limiter;
@@ -68,6 +76,51 @@ public sealed class WebSocketHandler
         if (!_connected.TryGetValue(connectionId, out var c)) return;
         _db.RevokeSession(c.SessionId);
         c.Socket.Abort();
+    }
+
+    public void DisconnectSessions(ICollection<string> sessionIds)
+    {
+        foreach (var c in _connected.Values.Where(c => sessionIds.Contains(c.SessionId))) c.Socket.Abort();
+    }
+
+    // Trusted devices and sign-ins already accepted pass straight through; others wait for the PC
+    private async Task<(ApprovalChoice Choice, string? NewTrust)> ApproveAsync(
+        WebSocket ws, Models.Session signIn, string? trust, ClientInfo client, CancellationToken ct)
+    {
+        if (_security.Find(trust) is { } known)
+            return (known.ViewOnly ? ApprovalChoice.ViewOnly : ApprovalChoice.Full, null);
+        if (!_settings.AskBeforeConnect) return (ApprovalChoice.Full, null);
+        if (signIn.Approval != 0) return ((ApprovalChoice)signIn.Approval, null);
+        if (Approver is null) return (ApprovalChoice.Reject, null);
+
+        await SendTextAsync(ws, ServerMessage.Waiting(), ct);
+        if (Interlocked.Increment(ref _waiting) > 3)
+        {
+            Interlocked.Decrement(ref _waiting);
+            return (ApprovalChoice.Reject, null);
+        }
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(60));
+        var held = false;
+        try
+        {
+            await _asking.WaitAsync(limit.Token);
+            held = true;
+            var answer = await Approver(client, limit.Token);
+            if (answer.Choice == ApprovalChoice.Reject) return (ApprovalChoice.Reject, null);
+            _db.SetApproval(signIn.Id, (int)answer.Choice);
+            return (answer.Choice, answer.Trust
+                ? _security.Trust(client.Device, answer.Choice == ApprovalChoice.ViewOnly) : null);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (ApprovalChoice.Reject, null);
+        }
+        finally
+        {
+            if (held) _asking.Release();
+            Interlocked.Decrement(ref _waiting);
+        }
     }
 
     public async Task HandleAsync(WebSocket ws, ClientInfo client, CancellationToken ct)
@@ -126,11 +179,25 @@ public sealed class WebSocketHandler
                 return;
             }
 
-            // ── Step 3: auth OK — send screen info ────────────────────────
+            // ── Step 3: the person at the PC may have to accept ───────────
+            var (choice, newTrust) = await ApproveAsync(ws, dbSession, msg.Trust, client, ct);
+            // It may have been signed out while the question was open
+            if (choice == ApprovalChoice.Reject || _db.GetSessionById(sessionId) is null)
+            {
+                _db.RevokeSession(sessionId);
+                _accessLog.Add("Refused", client);
+                await SendTextAsync(ws, ServerMessage.AuthFail("The PC did not accept the connection."), ct);
+                await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Not accepted", ct);
+                return;
+            }
+            var viewOnly = choice == ApprovalChoice.ViewOnly;
+
+            // ── auth OK — send screen info ────────────────────────────────
             int w = _capture.ScreenWidth > 0 ? _capture.ScreenWidth : 1920;
             int h = _capture.ScreenHeight > 0 ? _capture.ScreenHeight : 1080;
 
-            await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h, fileKey = _files.Grant(client)), ct);
+            await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h,
+                fileKey = viewOnly ? null : _files.Grant(client), viewOnly, newTrust), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h), ct);
 
             var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now);
@@ -163,7 +230,7 @@ public sealed class WebSocketHandler
             using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
             var sendLoop = SendLoopAsync(ws, outbox, msg.Binary, loopCts.Token);
-            var recvLoop = ReceiveLoopAsync(ws, sessionId, session, outbox, listener, loopCts.Token);
+            var recvLoop = ReceiveLoopAsync(ws, sessionId, session, outbox, listener, viewOnly, loopCts.Token);
 
             await Task.WhenAny(sendLoop, recvLoop);
             loopCts.Cancel();
@@ -258,7 +325,7 @@ public sealed class WebSocketHandler
 
     private async Task ReceiveLoopAsync(
         WebSocket ws, string sessionId, WebRtcSession? session, Outbox outbox,
-        Action<byte[]> listener, CancellationToken ct)
+        Action<byte[]> listener, bool viewOnly, CancellationToken ct)
     {
         try
         {
@@ -280,7 +347,7 @@ public sealed class WebSocketHandler
                             ? "The PC has no sound device to capture."
                             : "Turn on 'Share PC sound' in Dhurta Host on your PC."), ct);
                 }
-                else await RouteMessageAsync(ws, clientMsg, sessionId, session, ct);
+                else await RouteMessageAsync(ws, clientMsg, sessionId, session, viewOnly, ct);
             }
         }
         catch (OperationCanceledException) { }
@@ -291,8 +358,14 @@ public sealed class WebSocketHandler
 
     private async Task RouteMessageAsync(
         WebSocket ws, ClientMessage msg, string sessionId,
-        WebRtcSession? session, CancellationToken ct)
+        WebRtcSession? session, bool viewOnly, CancellationToken ct)
     {
+        // Chosen on the PC for this connection: watch only
+        if (viewOnly && msg.Type is ClientMessageType.MouseMove or ClientMessageType.MouseButton
+                or ClientMessageType.MouseScroll or ClientMessageType.KeyDown or ClientMessageType.KeyUp
+                or ClientMessageType.TextInput or ClientMessageType.ClipboardGet or ClientMessageType.ClipboardSet)
+            return;
+
         // Preferences set in the desktop window
         if (!_settings.AllowInput && msg.Type is ClientMessageType.MouseMove or ClientMessageType.MouseButton
                 or ClientMessageType.MouseScroll or ClientMessageType.KeyDown or ClientMessageType.KeyUp

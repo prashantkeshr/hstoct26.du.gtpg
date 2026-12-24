@@ -13,7 +13,7 @@ import { createRemotePointer, type View } from '../services/remotePointer'
 import type { ServerMessage } from '../types'
 import { ServerMessageType } from '../types'
 
-type ConnectionState = 'connecting' | 'auth' | 'streaming' | 'reconnecting' | 'error' | 'closed'
+type ConnectionState = 'connecting' | 'auth' | 'waiting' | 'streaming' | 'reconnecting' | 'error' | 'closed'
 type IceServer = { urls: string; username?: string; credential?: string }
 // Stays under the agent's 64 KB WebSocket message limit
 const MAX_CLIPBOARD_MESSAGE_BYTES = 60_000
@@ -21,7 +21,7 @@ const MAX_CLIPBOARD_MESSAGE_BYTES = 60_000
 const DOT_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Ccircle cx='5' cy='5' r='3' fill='%233b82f6' stroke='white'/%3E%3C/svg%3E") 5 5, default`
 
 export default function Workspace() {
-  const { deviceId: _deviceId } = useParams<{ deviceId: string }>()
+  const { deviceId } = useParams<{ deviceId: string }>()
   const navigate = useNavigate()
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -41,6 +41,7 @@ export default function Workspace() {
   const sendFilesRef = useRef<(files: File[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => void>(() => {})
 
   const [sound, setSound] = useState(false)
+  const [viewOnly, setViewOnly] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
   const [remote, setRemote] = useState({ audio: false, fileKey: '' })
 
@@ -215,7 +216,12 @@ export default function Workspace() {
         fileKeyRef.current = msg.fileKey ?? ''
         // Keep listening after a reconnect
         if (audioRef.current) signalingRef.current?.send({ type: 'Audio', down: true })
+        setViewOnly(!!msg.viewOnly)
         setStateAndRef('auth')
+        break
+
+      case ServerMessageType.Waiting:
+        setStateAndRef('waiting')
         break
 
       case ServerMessageType.ScreenInfo: {
@@ -272,7 +278,7 @@ export default function Workspace() {
 
       case ServerMessageType.AuthFail:
         setStateAndRef('error')
-        setErrorMsg('Authentication failed. Please sign in again.')
+        setErrorMsg(msg.reason ?? 'Authentication failed. Please sign in again.')
         break
 
       case ServerMessageType.Error:
@@ -303,7 +309,7 @@ export default function Workspace() {
 
     setStatus('connecting')
 
-    const sc = new SignalingClient(handleMessage, handleStateChange, handleBinaryFrame)
+    const sc = new SignalingClient(handleMessage, handleStateChange, handleBinaryFrame, deviceId)
     signalingRef.current = sc
     sc.connect()
 
@@ -348,7 +354,7 @@ export default function Workspace() {
       pcRef.current = null
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     }
-  }, [navigate, handleMessage, handleStateChange, handleBinaryFrame, setStatus, showToast])
+  }, [navigate, deviceId, handleMessage, handleStateChange, handleBinaryFrame, setStatus, showToast])
 
   const sendKey = useCallback((e: React.KeyboardEvent, down: boolean) => {
     if (stateRef.current !== 'streaming') return
@@ -404,7 +410,7 @@ export default function Workspace() {
   const sendFiles = async (files: File[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => {
     const key = fileKeyRef.current
     if (!key) {
-      showToast('Update Dhurta Host on your PC to send files.')
+      showToast(viewOnly ? 'View only: the PC did not give you control.' : 'Update Dhurta Host on your PC to send files.')
       return
     }
     try {
@@ -457,7 +463,7 @@ export default function Workspace() {
 
   const drop = (e: React.DragEvent) => {
     e.preventDefault()
-    if (state !== 'streaming' || !canvasRef.current) return
+    if (state !== 'streaming' || viewOnly || !canvasRef.current) return
     const at = pointer.locate(canvasRef.current, { x: e.clientX, y: e.clientY })
     const files = Array.from(e.dataTransfer.files)
     if (files.length) {
@@ -519,6 +525,9 @@ export default function Workspace() {
                 : 'Verifying session token'}
             />
           )}
+          {state === 'waiting' && (
+            <StatusOverlay title="Waiting for approval…" subtitle="Click Accept on the PC. The request ends after one minute." />
+          )}
           {state === 'reconnecting' && (
             <StatusOverlay
               title="Reconnecting…"
@@ -573,15 +582,16 @@ export default function Workspace() {
                   <span className="status-dot bg-green-400 mr-1.5" />
                   {stats.ping ? `${stats.ping} ms` : 'Connected'} · {stats.fps} fps
                 </span>
-                <button type="button" className={toolButton} aria-pressed={keyboard} onClick={() => setKeyboard((k) => !k)}>Keyboard</button>
+                {viewOnly && <span className="shrink-0 px-1.5 text-[11px] text-amber-400">View only</span>}
+                {!viewOnly && <button type="button" className={toolButton} aria-pressed={keyboard} onClick={() => setKeyboard((k) => !k)}>Keyboard</button>}
                 <button type="button" className={toolButton} aria-pressed={sound} onClick={toggleSound}>{sound ? 'Sound on' : 'Sound'}</button>
-                <button type="button" className={toolButton} onClick={openFiles}>Files</button>
+                {!viewOnly && <button type="button" className={toolButton} onClick={openFiles}>Files</button>}
                 <button type="button" className={toolButton} onClick={() => toggleFullscreen().catch(() => {})}>
                   {fullscreen ? 'Exit full screen' : 'Full screen'}
                 </button>
                 {view.scale > 1 && <button type="button" className={toolButton} onClick={() => setView({ scale: 1, x: 0, y: 0 })}>Fit</button>}
-                <button type="button" className={toolButton} title="Copy the PC's clipboard to this device" onClick={() => send({ type: 'ClipboardGet' })}>Copy</button>
-                <button type="button" className={toolButton} title="Paste this device's clipboard on the PC" onClick={pasteFromDevice}>Paste</button>
+                {!viewOnly && <button type="button" className={toolButton} title="Copy the PC's clipboard to this device" onClick={() => send({ type: 'ClipboardGet' })}>Copy</button>}
+                {!viewOnly && <button type="button" className={toolButton} title="Paste this device's clipboard on the PC" onClick={pasteFromDevice}>Paste</button>}
                 <button type="button" className={toolButton} onClick={() => setTips(true)}>Tips</button>
                 <button type="button" className={`${toolButton} !text-red-400`} onClick={disconnect}>Disconnect</button>
               </>

@@ -86,6 +86,9 @@ public sealed class DatabaseService : IDisposable
             )
             """);
 
+        AddColumn("sessions", "key_id TEXT");
+        AddColumn("sessions", "approval INTEGER NOT NULL DEFAULT 0");
+
         // Generate JWT signing secret on first run
         if (GetConfig("jwt_secret") is null)
         {
@@ -190,8 +193,8 @@ public sealed class DatabaseService : IDisposable
     {
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO sessions(id,user_id,device_id,refresh_token_hash,created_at,expires_at,is_revoked,client_ip)
-            VALUES(@id,@uid,@did,@rth,@ca,@ea,0,@ip)
+            INSERT INTO sessions(id,user_id,device_id,refresh_token_hash,created_at,expires_at,is_revoked,client_ip,key_id,approval)
+            VALUES(@id,@uid,@did,@rth,@ca,@ea,0,@ip,@kid,@ap)
             """;
         cmd.Parameters.AddWithValue("@id", s.Id);
         cmd.Parameters.AddWithValue("@uid", s.UserId);
@@ -200,6 +203,8 @@ public sealed class DatabaseService : IDisposable
         cmd.Parameters.AddWithValue("@ca", s.CreatedAt.ToString("O"));
         cmd.Parameters.AddWithValue("@ea", s.ExpiresAt.ToString("O"));
         cmd.Parameters.AddWithValue("@ip", s.ClientIp);
+        cmd.Parameters.AddWithValue("@kid", (object?)s.KeyId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@ap", s.Approval);
         cmd.ExecuteNonQuery();
     }
 
@@ -226,6 +231,43 @@ public sealed class DatabaseService : IDisposable
         cmd.CommandText = "UPDATE sessions SET is_revoked = 1 WHERE user_id = @uid";
         cmd.Parameters.AddWithValue("@uid", userId);
         cmd.ExecuteNonQuery();
+    }
+
+    public void SetApproval(string sessionId, int approval)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE sessions SET approval = @ap WHERE id = @id";
+        cmd.Parameters.AddWithValue("@ap", approval);
+        cmd.Parameters.AddWithValue("@id", sessionId);
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Ends every session made with a key and returns their ids.</summary>
+    public List<string> RevokeKeySessions(string keyId)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE sessions SET is_revoked = 1 WHERE key_id = @kid RETURNING id";
+        cmd.Parameters.AddWithValue("@kid", keyId);
+        using var r = cmd.ExecuteReader();
+        var ids = new List<string>();
+        while (r.Read()) ids.Add(r.GetString(0));
+        return ids;
+    }
+
+    public void SetPassword(string userId, string hash)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE users SET password_hash = @ph WHERE id = @id";
+        cmd.Parameters.AddWithValue("@ph", hash);
+        cmd.Parameters.AddWithValue("@id", userId);
+        cmd.ExecuteNonQuery();
+    }
+
+    private void AddColumn(string table, string definition)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{definition.Split(' ')[0]}'";
+        if ((long)cmd.ExecuteScalar()! == 0) Exec($"ALTER TABLE {table} ADD COLUMN {definition}");
     }
 
     // ── Access Keys ───────────────────────────────────────────────────────
@@ -311,19 +353,24 @@ public sealed class DatabaseService : IDisposable
     private static Session ReadSession(SqliteDataReader r) => new()
     {
         Id = r.GetString(0), UserId = r.GetString(1), DeviceId = r.GetString(2),
-        RefreshTokenHash = r.GetString(3), CreatedAt = DateTime.Parse(r.GetString(4)),
-        ExpiresAt = DateTime.Parse(r.GetString(5)), IsRevoked = r.GetInt32(6) != 0,
-        ClientIp = r.GetString(7)
+        RefreshTokenHash = r.GetString(3), CreatedAt = Utc(r.GetString(4)),
+        ExpiresAt = Utc(r.GetString(5)), IsRevoked = r.GetInt32(6) != 0,
+        ClientIp = r.GetString(7),
+        KeyId = r.IsDBNull(8) ? null : r.GetString(8), Approval = r.GetInt32(9)
     };
 
     private static AccessKey ReadAccessKey(SqliteDataReader r) => new()
     {
         Id = r.GetString(0), DeviceId = r.GetString(1), KeyHash = r.GetString(2),
-        Label = r.GetString(3), CreatedAt = DateTime.Parse(r.GetString(4)),
-        ExpiresAt = r.IsDBNull(5) ? null : DateTime.Parse(r.GetString(5)),
-        LastUsedAt = r.IsDBNull(6) ? null : DateTime.Parse(r.GetString(6)),
+        Label = r.GetString(3), CreatedAt = Utc(r.GetString(4)),
+        ExpiresAt = r.IsDBNull(5) ? null : Utc(r.GetString(5)),
+        LastUsedAt = r.IsDBNull(6) ? null : Utc(r.GetString(6)),
         IsRevoked = r.GetInt32(7) != 0
     };
+
+    // Stored times are compared with UtcNow, so they must be read back as UTC
+    private static DateTime Utc(string value) => DateTime.Parse(value, System.Globalization.CultureInfo.InvariantCulture,
+        System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
 
     private void Exec(string sql)
     {

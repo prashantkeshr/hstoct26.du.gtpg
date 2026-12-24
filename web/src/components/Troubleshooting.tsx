@@ -2,6 +2,7 @@ const STEPS: [problem: string, fix: string][] = [
   ['Cannot reach the PC', 'Check that the PC is on and awake, and that Dhurta Host shows “Online”.'],
   ['The link stopped working', 'It changes when Dhurta Host restarts. Scan the new QR code or copy the new link.'],
   ['A new link fails at first', 'Wait a minute and retry. If it still fails, switch between Wi-Fi and mobile data, and turn off any VPN.'],
+  ['Waiting for approval', 'Someone at the PC must click Accept. Tick “Don’t ask again for this device” there to skip it next time.'],
   ['Signed out or session ended', 'Connect again and sign in. On the PC, “Disconnect” and “Sign out all devices” end sessions on purpose.'],
   ['Too many attempts', 'Wrong passwords lock sign-in for 15 minutes.'],
   ['The page looks old or odd', 'Refresh it, or close the tab and open the site again.'],

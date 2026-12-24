@@ -30,6 +30,8 @@ public sealed class Session
     public DateTime ExpiresAt { get; set; }
     public bool IsRevoked { get; set; }
     public string ClientIp { get; set; } = string.Empty;
+    public string? KeyId { get; set; }      // access key used to sign in, if any
+    public int Approval { get; set; }       // 0 not asked, otherwise an ApprovalChoice
 }
 
 public sealed class AccessKey

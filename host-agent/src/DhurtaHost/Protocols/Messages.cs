@@ -23,6 +23,7 @@ public sealed class ClientMessage
 
     // Auth
     [JsonPropertyName("token")] public string? Token { get; set; }
+    [JsonPropertyName("trust")] public string? Trust { get; set; }     // set once this device was trusted
 
     // Mouse
     [JsonPropertyName("x")] public double X { get; set; }
@@ -61,7 +62,8 @@ public enum ServerMessageType
     Frame,                  // JPEG fallback (base64)
     WebRtcOffer, WebRtcAnswer, IceCandidate,
     ClipboardText,
-    Pong, Error
+    Pong, Error,
+    Waiting                 // the person at the PC has not answered yet
 }
 
 public static class ServerMessage
@@ -72,8 +74,11 @@ public static class ServerMessage
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public static string AuthOk(string sessionId, int w, int h, string fileKey) =>
-        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, fileKey });
+    public static string AuthOk(string sessionId, int w, int h, string? fileKey, bool viewOnly, string? trust) =>
+        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, fileKey, viewOnly, trust });
+
+    public static string Waiting() =>
+        Serialize(new { type = ServerMessageType.Waiting });
 
     public static string AuthFail(string reason) =>
         Serialize(new { type = ServerMessageType.AuthFail, reason });

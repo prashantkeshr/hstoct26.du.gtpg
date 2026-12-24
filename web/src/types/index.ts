@@ -52,6 +52,7 @@ export const ServerMessageType = {
   ClipboardText: 'ClipboardText',
   Pong: 'Pong',
   Error: 'Error',
+  Waiting: 'Waiting',
 } as const
 
 export type ClientMessageType =
@@ -70,6 +71,8 @@ export interface ServerMessage {
   drawsCursor?: boolean
   audio?: boolean
   fileKey?: string
+  viewOnly?: boolean
+  trust?: string
   screenWidth?: number
   screenHeight?: number
   // AuthFail

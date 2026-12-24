@@ -15,8 +15,11 @@ export class SignalingClient {
   private maxReconnectAttempts = 8
   private closed = false
   private renewed = false
+  private trustKey: string
 
-  constructor(onMessage: MessageHandler, onStateChange: StateHandler, onFrame: (jpeg: ArrayBuffer) => void) {
+  constructor(onMessage: MessageHandler, onStateChange: StateHandler, onFrame: (jpeg: ArrayBuffer) => void, deviceId = '') {
+    // Set once the PC owner ticks "Don't ask again for this device"
+    this.trustKey = `dh_trust_${deviceId}`
     this.onFrame = onFrame
     this.onMessage = onMessage
     this.onStateChange = onStateChange
@@ -44,7 +47,7 @@ export class SignalingClient {
 
     this.ws.onopen = () => {
       // Send auth as the first message (JWT in message body, not URL)
-      this.send({ type: 'Auth', token, binary: true })
+      this.send({ type: 'Auth', token, binary: true, trust: localStorage.getItem(this.trustKey) ?? undefined })
     }
 
     this.ws.onmessage = (ev) => {
@@ -55,6 +58,7 @@ export class SignalingClient {
       try {
         const msg = JSON.parse(ev.data as string) as ServerMessage
         if (msg.type === 'AuthOk') {
+          if (msg.trust) localStorage.setItem(this.trustKey, msg.trust)
           this.reconnectAttempts = 0
           this.renewed = false
           this.onStateChange('connected')
@@ -63,11 +67,12 @@ export class SignalingClient {
           if (!this.renewed) {
             // The sign-in token lasts 15 minutes; renew it once and try again
             this.renewed = true
-            this.renew()
+            this.renew(msg)
             return
           }
           this.closed = true
           this.onStateChange('error')
+          this.onMessage(msg)
           this.ws?.close()
           return
         }
@@ -88,7 +93,7 @@ export class SignalingClient {
     }
   }
 
-  private renew(): void {
+  private renew(refusal: ServerMessage): void {
     const ws = this.ws!
     ws.onclose = null
     ws.onmessage = null
@@ -97,7 +102,10 @@ export class SignalingClient {
     refreshTokens().then((ok) => {
       if (this.closed) return
       if (ok) this.connect()
-      else this.onStateChange('error')
+      else {
+        this.onStateChange('error')
+        this.onMessage(refusal)
+      }
     })
   }
 

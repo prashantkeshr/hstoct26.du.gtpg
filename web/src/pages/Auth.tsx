@@ -19,6 +19,8 @@ export default function Auth() {
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [accessKey, setAccessKey] = useState('')
+  const [code, setCode] = useState('')
+  const [needsCode, setNeedsCode] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [hasOwner, setHasOwner] = useState<boolean | null>(null)
@@ -80,7 +82,11 @@ export default function Auth() {
     setLoading(true)
     setError('')
     try {
-      const result = await login(username, password)
+      const result = await login(username, password, needsCode ? code : undefined)
+      if (result.needsCode) {
+        setNeedsCode(true)
+        return
+      }
       if (!result.ok) {
         setError(result.error ?? 'Invalid credentials.')
         return
@@ -245,9 +251,25 @@ export default function Auth() {
                   onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
                 />
               </div>
+              {needsCode && (
+                <div>
+                  <label className="label">Code from your authenticator app</label>
+                  <input
+                    type="text"
+                    className="input font-mono"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="6 digits, or a backup code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
+                    autoFocus
+                  />
+                </div>
+              )}
               <button
                 onClick={handleLogin}
-                disabled={loading || !username || !password}
+                disabled={loading || !username || !password || (needsCode && !code.trim())}
                 className="btn-primary w-full"
               >
                 {loading ? 'Signing in…' : 'Sign in'}

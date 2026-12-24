@@ -14,6 +14,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly WebSocketHandler _sessions;
     private readonly AccessLog _accessLog;
     private readonly FileTransferService _files;
+    private readonly SecurityService _security;
+    private readonly AuthService _auth;
     private readonly CancellationTokenSource _cts;
     private readonly MainForm _form = new();
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
@@ -35,6 +37,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         _sessions = services.GetRequiredService<WebSocketHandler>();
         _accessLog = services.GetRequiredService<AccessLog>();
         _files = services.GetRequiredService<FileTransferService>();
+        _security = services.GetRequiredService<SecurityService>();
+        _auth = services.GetRequiredService<AuthService>();
+        Application.AddMessageFilter(new RemoteInputBlocker());
 
         _tray = new NotifyIcon
         {
@@ -78,6 +83,27 @@ public sealed class TrayApplicationContext : ApplicationContext
             _sessions.DisconnectAll();
             Refresh();
         };
+        _form.ForgetDevicesRequested += () => { _security.ForgetAll(); Refresh(); };
+        _form.TwoFactorRequested += () =>
+        {
+            if (!_security.TwoFactorOn) SecurityDialogs.SetUpTwoFactor(_form, _security, _device.Self.Name);
+            else if (_form.Confirm("Turn off two-step sign-in? Your password alone will be enough again.")) _security.Disable();
+            Refresh();
+        };
+        _form.ChangePasswordRequested += () =>
+        {
+            var owner = _db.GetOwner();
+            if (owner is null) return;
+            SecurityDialogs.ChangePassword(_form, password =>
+            {
+                _db.SetPassword(owner.Id, _auth.HashPassword(password));
+                _db.RevokeAllUserSessions(owner.Id);
+                _security.ForgetAll();
+                _sessions.DisconnectAll();
+            });
+            Refresh();
+        };
+        _sessions.Approver = AskApproval;
         _sessions.DeviceConnected += info => _form.BeginInvoke(() =>
         {
             if (_settings.NotifyOnConnect)
@@ -93,6 +119,27 @@ public sealed class TrayApplicationContext : ApplicationContext
         Refresh();
 
         if (!startHidden) ShowWindow();
+    }
+
+    // Called from a connection's thread; the question itself belongs on the window thread
+    private async Task<Approval> AskApproval(ClientInfo client, CancellationToken ct)
+    {
+        var answer = new TaskCompletionSource<Approval>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Form? dialog = null;
+        _form.BeginInvoke(() =>
+        {
+            if (ct.IsCancellationRequested) { answer.TrySetResult(new Approval(ApprovalChoice.Reject)); return; }
+            dialog = SecurityDialogs.Approval(client, a => answer.TrySetResult(a));
+            dialog.Show();
+            dialog.Activate();
+            _tray.ShowBalloonTip(5000, "A device wants to connect", client.Device, ToolTipIcon.Warning);
+        });
+        await using var closeOnTimeout = ct.Register(() =>
+        {
+            answer.TrySetResult(new Approval(ApprovalChoice.Reject));
+            _form.BeginInvoke(() => dialog?.Close());
+        });
+        return await answer.Task;
     }
 
     private void ShowWindow()
@@ -126,6 +173,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.AllowInput, _settings.AllowClipboard, _settings.StartWithWindows,
             _settings.NotifyOnConnect, _settings.RecordHistory, _settings.KeepAwake, _settings.HistoryDays, _settings.Quality,
             _settings.AllowAudio, _settings.AllowFiles, _files.Shared,
+            _settings.AskBeforeConnect, _security.TwoFactorOn, _security.Trusted.Count,
             _sessions.Connections, _accessLog.Recent()));
     }
 
@@ -150,6 +198,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             case AgentOption.KeepAwake: _settings.KeepAwake = value; break;
             case AgentOption.AllowAudio: _settings.AllowAudio = value; break;
             case AgentOption.AllowFiles: _settings.AllowFiles = value; break;
+            case AgentOption.AskBeforeConnect: _settings.AskBeforeConnect = value; break;
         }
         Refresh();
     }

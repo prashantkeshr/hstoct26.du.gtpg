@@ -1,0 +1,150 @@
+using System.Runtime.InteropServices;
+using DhurtaHost.Services;
+using QRCoder;
+
+namespace DhurtaHost.Tray;
+
+/// <summary>Drops clicks and keys sent by a connected device when they aim at Dhurta Host itself.</summary>
+internal sealed class RemoteInputBlocker : IMessageFilter
+{
+    public bool PreFilterMessage(ref Message m) =>
+        m.Msg is (>= 0x100 and <= 0x109) or (>= 0x200 and <= 0x20E) or (>= 0xA0 and <= 0xAD)
+        && GetMessageExtraInfo() == InputService.RemoteTag;
+
+    [DllImport("user32.dll")] private static extern IntPtr GetMessageExtraInfo();
+}
+
+internal static class SecurityDialogs
+{
+    private static readonly Color Back = Color.FromArgb(15, 15, 18);
+    private static readonly Color Card = Color.FromArgb(27, 27, 31);
+    private static readonly Color Ink = Color.FromArgb(244, 244, 245);
+    private static readonly Color Muted = Color.FromArgb(161, 161, 170);
+    private static readonly Color Accent = Color.FromArgb(37, 99, 235);
+
+    /// <summary>Asks whether a waiting device may connect. Closes itself if the wait ends.</summary>
+    public static Form Approval(ClientInfo client, Action<Approval> answer)
+    {
+        var (form, page) = Window("Allow this connection?");
+        form.TopMost = true;
+        var trust = new CheckBox { Text = "Don't ask again for this device", AutoSize = true, ForeColor = Ink };
+        var answered = false;
+        void Reply(ApprovalChoice choice)
+        {
+            answered = true;
+            answer(new Approval(choice, trust.Checked && choice != ApprovalChoice.Reject));
+            form.Close();
+        }
+        page.Controls.AddRange([
+            Note($"{client.Device}\nIP address: {client.Ip}", Ink),
+            Note("It signed in with your password or an access key. Accept only if this is you or someone you asked to help.", Muted),
+            trust,
+            Button("Accept with control", Accent, () => Reply(ApprovalChoice.Full)),
+            Button("Accept, view only", Card, () => Reply(ApprovalChoice.ViewOnly)),
+            Button("Reject", Card, () => Reply(ApprovalChoice.Reject)),
+        ]);
+        // No default button: a stray Enter while typing must not accept anyone
+        form.FormClosed += (_, _) => { if (!answered) answer(new Approval(ApprovalChoice.Reject)); };
+        return form;
+    }
+
+    public static bool ChangePassword(IWin32Window owner, Action<string> save)
+    {
+        var (form, page) = Window("Change password");
+        using var _ = form;
+        var first = Field(password: true);
+        var second = Field(password: true);
+        var problem = Note("", Color.FromArgb(248, 113, 113));
+        page.Controls.AddRange([
+            Note("New password (at least 12 characters)", Ink), first,
+            Note("Repeat it", Ink), second, problem,
+            Button("Change password", Accent, () =>
+            {
+                if (first.Text.Length < 12) problem.Text = "Use at least 12 characters.";
+                else if (first.Text != second.Text) problem.Text = "The two do not match.";
+                else { save(first.Text); form.DialogResult = DialogResult.OK; }
+            }),
+            Note("Every device is signed out and trusted devices are forgotten.", Muted),
+        ]);
+        return form.ShowDialog(owner) == DialogResult.OK;
+    }
+
+    public static void SetUpTwoFactor(IWin32Window owner, SecurityService security, string deviceName)
+    {
+        var (form, page) = Window("Turn on two-step sign-in");
+        using var _ = form;
+        var secret = SecurityService.NewSecret();
+        var uri = $"otpauth://totp/{Uri.EscapeDataString("Dhurta Host:" + deviceName)}?secret={secret}&issuer=Dhurta%20Host";
+        using var generator = new QRCodeGenerator();
+        using var data = generator.CreateQrCode(uri, QRCodeGenerator.ECCLevel.M);
+        using var stream = new MemoryStream(new PngByteQRCode(data).GetGraphic(6));
+        using var image = Image.FromStream(stream);
+        var qr = new PictureBox { Size = new Size(200, 200), SizeMode = PictureBoxSizeMode.Zoom, Image = new Bitmap(image) };
+        var code = Field(password: false);
+        var problem = Note("", Color.FromArgb(248, 113, 113));
+        page.Controls.AddRange([
+            Note("1. In an authenticator app (Google or Microsoft Authenticator, Aegis…), scan this:", Ink), qr,
+            Note($"Or type this key: {secret}", Muted),
+            Note("2. Enter the 6-digit code the app shows:", Ink), code, problem,
+            Button("Turn on", Accent, () =>
+            {
+                if (security.Enable(secret, code.Text.Trim()) is not { } backups)
+                {
+                    problem.Text = "That code is not right. Check the phone's clock and try again.";
+                    return;
+                }
+                page.Controls.Clear();
+                var list = Field(password: false);
+                (list.Multiline, list.ReadOnly, list.Height, list.Text) = (true, true, 170, string.Join(Environment.NewLine, backups));
+                page.Controls.AddRange([
+                    Note("Two-step sign-in is on.", Ink),
+                    Note("Save these backup codes somewhere safe, not only on the phone. Each works once if the app is unavailable. They are not shown again.", Muted),
+                    list,
+                    Button("I have saved them", Accent, form.Close),
+                ]);
+            }),
+        ]);
+        form.ShowDialog(owner);
+    }
+
+    private static (Form, FlowLayoutPanel) Window(string title)
+    {
+        var form = new Form
+        {
+            Text = "Dhurta Host: " + title, Icon = MainForm.AppIcon(new Size(48, 48)),
+            AutoScaleDimensions = new SizeF(96f, 96f), AutoScaleMode = AutoScaleMode.Dpi,
+            BackColor = Back, ForeColor = Ink, Font = new Font("Segoe UI", 9.5f),
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterScreen, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        };
+        var page = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Padding = new Padding(18),
+        };
+        form.Controls.Add(page);
+        return (form, page);
+    }
+
+    private static Label Note(string text, Color color) => new()
+    {
+        Text = text, AutoSize = true, MaximumSize = new Size(360, 0), ForeColor = color, Margin = new Padding(0, 6, 0, 2),
+    };
+
+    private static TextBox Field(bool password) => new()
+    {
+        Width = 360, BackColor = Card, ForeColor = Ink, BorderStyle = BorderStyle.FixedSingle,
+        UseSystemPasswordChar = password, Font = new Font("Consolas", 10f),
+    };
+
+    private static Button Button(string text, Color color, Action click)
+    {
+        var button = new Button
+        {
+            Text = text, Width = 360, Height = 34, FlatStyle = FlatStyle.Flat, BackColor = color,
+            ForeColor = Color.White, Margin = new Padding(0, 10, 0, 0), Cursor = Cursors.Hand, TabStop = false,
+        };
+        button.FlatAppearance.BorderSize = 0;
+        button.Click += (_, _) => click();
+        return button;
+    }
+}

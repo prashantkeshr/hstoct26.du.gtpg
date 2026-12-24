@@ -17,6 +17,7 @@ public sealed class AgentSettings
     private volatile bool _keepAwake = true;
     private volatile bool _allowAudio;
     private volatile bool _allowFiles;
+    private volatile bool _askBeforeConnect = true;
     private volatile int _historyDays = 30;
     private volatile int _quality = 1;
 
@@ -33,6 +34,7 @@ public sealed class AgentSettings
         // Sound and files stay off until the owner turns them on
         _allowAudio = _db.GetConfig("allow_audio") == "1";
         _allowFiles = _db.GetConfig("allow_files") == "1";
+        _askBeforeConnect = _db.GetConfig("ask_before_connect") != "0";
         if (int.TryParse(_db.GetConfig("history_days"), out var days)) _historyDays = Math.Clamp(days, 1, 365);
         if (int.TryParse(_db.GetConfig("quality"), out var quality)) _quality = Math.Clamp(quality, 0, 2);
     }
@@ -83,6 +85,12 @@ public sealed class AgentSettings
     {
         get => _allowFiles;
         set { _allowFiles = value; Save("allow_files", value); }
+    }
+
+    public bool AskBeforeConnect
+    {
+        get => _askBeforeConnect;
+        set { _askBeforeConnect = value; Save("ask_before_connect", value); }
     }
 
     public int HistoryDays

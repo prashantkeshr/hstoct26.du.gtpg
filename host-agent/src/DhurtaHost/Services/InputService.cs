@@ -28,6 +28,9 @@ public sealed class InputService
     private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
     private const int WHEEL_DELTA = 120;
 
+    /// <summary>Tag on every event sent for a connected device.</summary>
+    public static readonly IntPtr RemoteTag = 0x44485552;
+
     private readonly ScreenCaptureService _capture;
     private readonly ILogger<InputService> _log;
 
@@ -157,6 +160,8 @@ public sealed class InputService
 
     private static void Send(INPUT input)
     {
+        if (input.type == INPUT_MOUSE) input.mi.dwExtraInfo = RemoteTag;
+        else input.ki.dwExtraInfo = RemoteTag;
         INPUT[] inputs = [input];
         NativeMethods.SendInput(1, inputs, Marshal.SizeOf<INPUT>());
     }
