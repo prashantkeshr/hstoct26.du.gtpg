@@ -48,6 +48,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _updates = services.GetRequiredService<UpdateService>();
         Application.AddMessageFilter(new RemoteInputBlocker());
 
+        NameForNotifications();
         _tray = new NotifyIcon
         {
             Icon = Tray.MainForm.AppIcon(SystemInformation.SmallIconSize),
@@ -188,6 +189,32 @@ public sealed class TrayApplicationContext : ApplicationContext
         });
         return await answer.Task;
     }
+
+    // Windows keeps the first picture it ever saw for an unnamed app, so give this one a
+    // name of its own and say which picture to use
+    private static void NameForNotifications()
+    {
+        const string id = "Dhurta.Host";
+        try
+        {
+            var picture = Path.Combine(DatabaseService.DataDirectory, "notification.png");
+            Directory.CreateDirectory(DatabaseService.DataDirectory);
+            using (var icon = Tray.MainForm.AppIcon(new Size(256, 256)))
+            using (var bitmap = icon.ToBitmap())
+                bitmap.Save(picture, System.Drawing.Imaging.ImageFormat.Png);
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\AppUserModelId\" + id);
+            key.SetValue("DisplayName", "Dhurta Host");
+            key.SetValue("IconUri", picture);
+            SetCurrentProcessExplicitAppUserModelID(id);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.ExternalException)
+        {
+            // Notifications still work, with whatever picture Windows already has
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string id);
 
     private void ShowWindow()
     {

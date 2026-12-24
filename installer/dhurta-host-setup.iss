@@ -54,12 +54,16 @@ Name: "startup";     Description: "Start automatically when Windows starts"; Gro
 ; appsettings.json excluded here and handled separately below
 Source: "publish\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion; Excludes: "appsettings.json"
 
+; The icon under its own file name: Windows keeps a saved picture per file, and a new name gets a fresh one.
+; Change the number whenever the artwork changes.
+Source: "..\host-agent\src\DhurtaHost\Resources\icon.ico"; DestDir: "{app}"; DestName: "dhurta-2.ico"; Flags: ignoreversion
+
 ; Default config — always install fresh copy; user-modified values are in %AppData%
 Source: "publish\appsettings.json"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}";             Filename: "{app}\{#MyAppExeName}"
-Name: "{commondesktop}\{#MyAppName}";     Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{group}\{#MyAppName}";             Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "Dhurta.Host"; IconFilename: "{app}\dhurta-2.ico"
+Name: "{commondesktop}\{#MyAppName}";     Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "Dhurta.Host"; IconFilename: "{app}\dhurta-2.ico"; Check: DesktopIcon
 Name: "{group}\Uninstall {#MyAppName}";   Filename: "{uninstallexe}"
 
 [Registry]
@@ -78,6 +82,12 @@ Filename: "{app}\{#MyAppExeName}"; \
 Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Flags: nowait; Check: Relaunch
 
 [Code]
+// An update does not offer the tick box again, so an existing shortcut is rewritten too
+function DesktopIcon: Boolean;
+begin
+  Result := WizardIsTaskSelected('desktopicon') or FileExists(ExpandConstant('{commondesktop}\{#MyAppName}.lnk'));
+end;
+
 function Relaunch: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';

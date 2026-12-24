@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import Brand from '../components/Brand'
 import { checkEndpoint, login, loginWithKey, setupOwner, getEndpoint, setEndpoint } from '../services/auth'
 import { useAuthStore } from '../stores'
+import PasswordInput from '../components/PasswordInput'
+import { remember, rememberedUser } from '../services/remember'
 import QrScanner from '../components/QrScanner'
 import Troubleshooting from '../components/Troubleshooting'
 
@@ -16,7 +18,8 @@ export default function Auth() {
   const [step, setStep] = useState<Step>('endpoint')
   const [endpointInput, setEndpointInput] = useState('')
   const [scanning, setScanning] = useState(false)
-  const [username, setUsername] = useState('')
+  const [username, setUsername] = useState(rememberedUser)
+  const [keep, setKeep] = useState(() => rememberedUser() !== '')
   const [password, setPassword] = useState('')
   const [setupCode, setSetupCode] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -71,6 +74,7 @@ export default function Auth() {
         setError(result.error ?? 'Setup failed.')
         return
       }
+      await remember(username, password, keep)
       setAuthenticated(true)
       navigate('/dashboard')
     } catch {
@@ -93,6 +97,7 @@ export default function Auth() {
         setError(result.error ?? 'Invalid credentials.')
         return
       }
+      await remember(username, password, keep)
       setAuthenticated(true)
       navigate('/dashboard')
     } catch {
@@ -182,7 +187,7 @@ export default function Auth() {
 
           {/* Setup step */}
           {step === 'setup' && (
-            <div className="space-y-4">
+            <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); handleSetup() }}>
               <div className="text-xs text-zinc-400 bg-surface-2 rounded-lg px-3 py-2.5 border border-border">
                 First-run setup — creating owner account on the host.
               </div>
@@ -203,6 +208,8 @@ export default function Auth() {
                   type="text"
                   className="input"
                   placeholder="admin"
+                  name="username"
+                  autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   autoFocus
@@ -210,9 +217,9 @@ export default function Auth() {
               </div>
               <div>
                 <label className="label">Password</label>
-                <input
-                  type="password"
-                  className="input"
+                <PasswordInput
+                  name="password"
+                  autoComplete="new-password"
                   placeholder="At least 12 characters"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -220,34 +227,35 @@ export default function Auth() {
               </div>
               <div>
                 <label className="label">Confirm Password</label>
-                <input
-                  type="password"
-                  className="input"
+                <PasswordInput
+                  autoComplete="new-password"
                   placeholder="Repeat password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleSetup()}
                 />
               </div>
+              <Remember checked={keep} onChange={setKeep} />
               <button
-                onClick={handleSetup}
+                type="submit"
                 disabled={loading || !username || !password || !confirmPassword}
                 className="btn-primary w-full"
               >
                 {loading ? 'Creating account…' : 'Create account'}
               </button>
-            </div>
+            </form>
           )}
 
           {/* Login step */}
           {step === 'login' && (
-            <div className="space-y-4">
+            <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); handleLogin() }}>
               <div>
                 <label className="label">Username</label>
                 <input
                   type="text"
                   className="input"
                   placeholder="admin"
+                  name="username"
+                  autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   autoFocus
@@ -255,13 +263,12 @@ export default function Auth() {
               </div>
               <div>
                 <label className="label">Password</label>
-                <input
-                  type="password"
-                  className="input"
+                <PasswordInput
+                  name="password"
+                  autoComplete="current-password"
                   placeholder="Password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
                 />
               </div>
               {needsCode && (
@@ -275,25 +282,26 @@ export default function Auth() {
                     placeholder="6 digits, or a backup code"
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
                     autoFocus
                   />
                 </div>
               )}
+              <Remember checked={keep} onChange={setKeep} />
               <button
-                onClick={handleLogin}
+                type="submit"
                 disabled={loading || !username || !password || (needsCode && !code.trim())}
                 className="btn-primary w-full"
               >
                 {loading ? 'Signing in…' : 'Sign in'}
               </button>
               <button
+                type="button"
                 onClick={() => { setStep('key'); setError('') }}
                 className="btn-secondary w-full text-xs"
               >
                 Use access key instead
               </button>
-            </div>
+            </form>
           )}
 
           {/* Key login step */}
@@ -301,9 +309,9 @@ export default function Auth() {
             <div className="space-y-4">
               <div>
                 <label className="label">Access Key</label>
-                <input
-                  type="password"
+                <PasswordInput
                   className="input font-mono"
+                  autoComplete="off"
                   placeholder="dh_…"
                   value={accessKey}
                   onChange={(e) => setAccessKey(e.target.value)}
@@ -350,5 +358,14 @@ export default function Auth() {
         </div>
       </div>
     </div>
+  )
+}
+
+function Remember({ checked, onChange }: { checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label className="flex items-start gap-2 text-xs text-zinc-300">
+      <input type="checkbox" className="mt-0.5" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>Remember me on this device<span className="block text-zinc-500">Your browser offers to save the password. Leave this off on a shared computer.</span></span>
+    </label>
   )
 }
