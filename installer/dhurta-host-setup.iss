@@ -35,6 +35,8 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 SetupIconFile=..\host-agent\src\DhurtaHost\Resources\icon.ico
 WizardImageFile=wizard.bmp
 WizardSmallImageFile=wizard-small.bmp
+; Tells Windows to read the icons again, so an update does not keep showing the old one
+ChangesAssociations=yes
 UninstallDisplayName={#MyAppName}
 VersionInfoVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
@@ -71,8 +73,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
 Filename: "{app}\{#MyAppExeName}"; \
   Description: "Launch {#MyAppName} now"; \
   Flags: nowait postinstall skipifsilent
-; An update started from the app opens it again, as the normal user rather than as administrator
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: Relaunch
+; An update started from the app opens it again. The update itself runs as administrator, so the app is
+; opened through Explorer, which starts it as the normal user
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Flags: nowait; Check: Relaunch
 
 [Code]
 function Relaunch: Boolean;

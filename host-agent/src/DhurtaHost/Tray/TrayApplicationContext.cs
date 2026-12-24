@@ -81,7 +81,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             try { await _files.ShareFolderAsync(folder); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _tray.ShowBalloonTip(4000, "Could not share that folder", ex.Message, ToolTipIcon.Warning);
+                _tray.ShowBalloonTip(4000, "Could not share that folder", ex.Message, ToolTipIcon.None);
             }
             Refresh();
         };
@@ -93,7 +93,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _sessions.RecordingStarted += who => _form.BeginInvoke(() =>
         {
             _accessLog.Add("Recording started", new ClientInfo(who.Ip, who.Device));
-            _tray.ShowBalloonTip(5000, "The screen is being recorded", $"{who.Device} started recording.", ToolTipIcon.Warning);
+            _tray.ShowBalloonTip(5000, "The screen is being recorded", $"{who.Device} started recording.", ToolTipIcon.None);
         });
         _form.StopSharingRequested += () => { _files.StopSharing(); Refresh(); };
         _form.OpenReceivedRequested += () =>
@@ -141,7 +141,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _sessions.DeviceConnected += info => _form.BeginInvoke(() =>
         {
             if (_settings.NotifyOnConnect)
-                _tray.ShowBalloonTip(4000, "Device connected", $"{info.Device} ({info.Ip})", ToolTipIcon.Info);
+                _tray.ShowBalloonTip(4000, "Device connected", $"{info.Device} ({info.Ip})", ToolTipIcon.None);
         });
 
         // A second launch asks this instance to show its window
@@ -179,7 +179,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             dialog = SecurityDialogs.Approval(client, a => answer.TrySetResult(a));
             dialog.Show();
             dialog.Activate();
-            _tray.ShowBalloonTip(5000, "A device wants to connect", client.Device, ToolTipIcon.Warning);
+            _tray.ShowBalloonTip(5000, "A device wants to connect", client.Device, ToolTipIcon.None);
         });
         await using var closeOnTimeout = ct.Register(() =>
         {
@@ -206,7 +206,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             var found = await _updates.FindNewerAsync(UpdateService.Current);
             if (found is not null && found.Version != _newer?.Version)
-                _tray.ShowBalloonTip(5000, "Update available", $"Version {found.Version} is ready. Open Settings to install it.", ToolTipIcon.Info);
+                _tray.ShowBalloonTip(5000, "Update available", $"Version {found.Version} is ready. Open Settings to install it.", ToolTipIcon.None);
             _newer = found;
             _updateStatus = found is null
                 ? $"You have the latest version ({UpdateService.Current})."
@@ -261,7 +261,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (url is not null && url != _announcedUrl)
         {
             _announcedUrl = url;
-            _tray.ShowBalloonTip(3000, "Dhurta Host", "Online. Click to see your link and QR code.", ToolTipIcon.Info);
+            _tray.ShowBalloonTip(3000, "Dhurta Host", "Online. Click to see your link and QR code.", ToolTipIcon.None);
         }
         _tray.Text = !_settings.RemoteAccess ? "Dhurta Host: remote access off"
             : url is null ? "Dhurta Host: not online yet"

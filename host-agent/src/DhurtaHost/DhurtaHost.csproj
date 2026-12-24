@@ -10,7 +10,7 @@
     <RootNamespace>DhurtaHost</RootNamespace>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
-    <Version>0.11.0</Version>
+    <Version>0.12.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- SIPSorcery uses System.Threading.Timer internally; disabling trim avoids IL analysis errors -->
     <PublishTrimmed>false</PublishTrimmed>
