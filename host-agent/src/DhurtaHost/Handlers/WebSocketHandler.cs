@@ -139,6 +139,8 @@ public sealed class WebSocketHandler
         WebRtcSession? session = null;
         string? fileKey = null;
         Action<byte[]>? listener = null;
+        Action<System.Drawing.Bitmap>? onPicture = null;
+        H264Encoder? encoder = null;
 
         try
         {
@@ -206,6 +208,7 @@ public sealed class WebSocketHandler
                 return;
             }
             var viewOnly = choice == ApprovalChoice.ViewOnly;
+            var video = msg.Video && msg.Binary && _settings.SendVideo && H264Encoder.Available;
 
             // ── auth OK — send screen info ────────────────────────────────
             int w = _capture.ScreenWidth > 0 ? _capture.ScreenWidth : 1920;
@@ -240,7 +243,28 @@ public sealed class WebSocketHandler
             {
                 if (!session.SendFrame(jpeg)) outbox.Frame(jpeg);
             }
-            _capture.FrameReady += OnFrame;
+            if (video)
+            {
+                // Encoded only when the viewer is ready for it: a video picture cannot be thrown away later
+                encoder = new H264Encoder(_settings.VideoBitrate);
+                onPicture = picture =>
+                {
+                    if (!outbox.Ready) return;
+                    try
+                    {
+                        if (encoder.Encode(picture) is { } packet) outbox.Video(packet);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.LogWarning(ex, "Video encoding failed; sending pictures instead");
+                        _capture.RawFrame -= onPicture;
+                        _capture.FrameReady += OnFrame;
+                        _capture.ForceNextFrame();
+                    }
+                };
+                _capture.RawFrame += onPicture;
+            }
+            else _capture.FrameReady += OnFrame;
 
             // ── Step 6: run send + receive loops concurrently ─────────────
             using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -252,6 +276,7 @@ public sealed class WebSocketHandler
             loopCts.Cancel();
 
             _capture.FrameReady -= OnFrame;
+            _capture.RawFrame -= onPicture;
 
             await Task.WhenAll(
                 sendLoop.ContinueWith(_ => { }, TaskContinuationOptions.None),
@@ -266,6 +291,8 @@ public sealed class WebSocketHandler
         finally
         {
             session?.Dispose();
+            if (onPicture is not null) _capture.RawFrame -= onPicture;
+            encoder?.Dispose();
             _outboxes.TryRemove(connectionId, out _);
             if (listener is not null) _audio.Unsubscribe(listener);
             if (fileKey is not null) _files.Revoke(fileKey);
@@ -295,6 +322,10 @@ public sealed class WebSocketHandler
 
         public void Signal(string message) { _signals.Enqueue(message); _wake.Release(); }
         public void Frame(byte[] jpeg) { Interlocked.Exchange(ref _frame, jpeg); _wake.Release(); }
+        private readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> _video = new();
+        public bool Ready => Volatile.Read(ref _credits) > 0;
+        public void Video(byte[] packet) { Interlocked.Decrement(ref _credits); _video.Enqueue(packet); _wake.Release(); }
+        public bool TryTakeVideo(out byte[] packet) => _video.TryDequeue(out packet!);
         public void Audio(byte[] packet)
         {
             _audio.Enqueue(packet);
@@ -329,6 +360,9 @@ public sealed class WebSocketHandler
 
                 while (outbox.TryTakeAudio(out var sound))
                     await SendAsync(ws, sound, WebSocketMessageType.Binary, ct);
+
+                while (outbox.TryTakeVideo(out var moving))
+                    await SendAsync(ws, moving, WebSocketMessageType.Binary, ct);
 
                 var jpeg = outbox.TakeFrame();
                 if (jpeg is null) continue;

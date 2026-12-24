@@ -12,6 +12,7 @@ import { placeFiles, uploadItems } from '../services/files'
 import { fromDrop, fromFiles, type Item } from '../services/folders'
 import ChatPanel, { type ChatLine } from '../components/ChatPanel'
 import { startRecording } from '../services/recorder'
+import { createVideoPlayer, isVideoPacket } from '../services/videoPlayer'
 import { createRemotePointer, type View } from '../services/remotePointer'
 import type { ServerMessage } from '../types'
 import { ServerMessageType } from '../types'
@@ -93,14 +94,35 @@ export default function Workspace() {
     } catch { /* a damaged frame is skipped */ }
   }, [])
 
+  const videoRef = useRef<ReturnType<typeof createVideoPlayer> | null>(null)
+  const showVideo = useCallback((frame: VideoFrame) => {
+    const canvas = canvasRef.current
+    if (canvas) {
+      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+        canvas.width = frame.displayWidth
+        canvas.height = frame.displayHeight
+      }
+      canvas.getContext('2d')?.drawImage(frame, 0, 0)
+      framesRef.current++
+    }
+    frame.close()
+    signalingRef.current?.send({ type: 'FrameAck' })
+  }, [])
+
   // The PC sends the next frame only after this one is acknowledged, so delay cannot build up
   const handleBinaryFrame = useCallback((jpeg: ArrayBuffer) => {
     if (isAudioPacket(jpeg)) {
       audioRef.current?.play(jpeg)
       return
     }
+    if (isVideoPacket(jpeg)) {
+      // A browser that cannot play it reconnects and asks for pictures instead
+      videoRef.current ??= createVideoPlayer(showVideo, () => signalingRef.current?.restart())
+      videoRef.current.play(jpeg)
+      return
+    }
     drawFrame(jpeg).finally(() => signalingRef.current?.send({ type: 'FrameAck' }))
-  }, [drawFrame])
+  }, [drawFrame, showVideo])
 
   useEffect(() => {
     if (state !== 'streaming') return
@@ -156,6 +178,8 @@ export default function Workspace() {
       if (wsState === 'connecting') {
         // Close any stale WebRTC connection from a previous session/reconnect
         if (pcRef.current) { pcRef.current.close(); pcRef.current = null }
+        videoRef.current?.close()
+        videoRef.current = null
         setStateAndRef((prev) => prev === 'reconnecting' ? 'reconnecting' : 'connecting')
         setStatus('connecting')
         setShowOverlay(true)
@@ -371,6 +395,8 @@ export default function Workspace() {
       stopRecordingRef.current = null
       audioRef.current?.close()
       audioRef.current = null
+      videoRef.current?.close()
+      videoRef.current = null
       signalingRef.current = null
       pcRef.current?.close()
       pcRef.current = null

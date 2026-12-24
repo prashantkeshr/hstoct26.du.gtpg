@@ -1,6 +1,7 @@
 import type { ServerMessage } from '../types'
 import { getEndpoint, getAccessToken, refreshTokens } from './auth'
 import { deviceInfo } from './deviceInfo'
+import { canPlayVideo } from './videoPlayer'
 
 type MessageHandler = (msg: ServerMessage) => void
 type StateHandler = (state: 'connecting' | 'connected' | 'disconnected' | 'error') => void
@@ -49,7 +50,8 @@ export class SignalingClient {
     this.ws.onopen = async () => {
       // Send auth as the first message (JWT in message body, not URL)
       const device = await deviceInfo().catch(() => undefined)
-      this.send({ type: 'Auth', token, device, binary: true, trust: localStorage.getItem(this.trustKey) ?? undefined })
+      const video = await canPlayVideo()
+      this.send({ type: 'Auth', token, device, binary: true, video, trust: localStorage.getItem(this.trustKey) ?? undefined })
     }
 
     this.ws.onmessage = (ev) => {
@@ -109,6 +111,11 @@ export class SignalingClient {
         this.onMessage(refusal)
       }
     })
+  }
+
+  /** Drops the connection and opens a new one. */
+  restart(): void {
+    this.ws?.close()
   }
 
   send(msg: Record<string, unknown>): void {

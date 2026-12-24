@@ -27,6 +27,8 @@ public sealed class ScreenCaptureService : IDisposable
     private bool _disposed;
 
     public event Action<byte[]>? FrameReady;
+    /// <summary>The picture before it is compressed, for viewers that take video. Valid only during the call.</summary>
+    public event Action<Bitmap>? RawFrame;
 
     public int ScreenWidth { get; private set; }
     public int ScreenHeight { get; private set; }
@@ -105,7 +107,7 @@ public sealed class ScreenCaptureService : IDisposable
 
     private void CaptureFrame(object? _)
     {
-        if (FrameReady is null) return; // no subscribers — skip work
+        if (FrameReady is null && RawFrame is null) return; // no subscribers — skip work
         // A slow capture must not pile up behind the timer
         if (Interlocked.Exchange(ref _busy, 1) == 1) return;
 
@@ -125,6 +127,9 @@ public sealed class ScreenCaptureService : IDisposable
             DrawPointer(g, Math.Max(1.0, w / (double)_maxWidth), area.Location);
 
             using var scaled = w > _maxWidth ? Downscale(bmp, _maxWidth) : null;
+
+            RawFrame?.Invoke(scaled ?? bmp);
+            if (FrameReady is null) return;
 
             // Encode to JPEG
             using var ms = new MemoryStream(capacity: w * h / 8);

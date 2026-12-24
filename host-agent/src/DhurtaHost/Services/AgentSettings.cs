@@ -19,6 +19,7 @@ public sealed class AgentSettings
     private volatile bool _allowFiles;
     private volatile bool _askBeforeConnect = true;
     private volatile bool _checkUpdates = true;
+    private volatile bool _sendVideo = true;
     private volatile int _historyDays = 30;
     private volatile int _quality = 1;
 
@@ -37,6 +38,7 @@ public sealed class AgentSettings
         _allowFiles = _db.GetConfig("allow_files") == "1";
         _askBeforeConnect = _db.GetConfig("ask_before_connect") != "0";
         _checkUpdates = _db.GetConfig("check_updates") != "0";
+        _sendVideo = _db.GetConfig("send_video") != "0";
         if (int.TryParse(_db.GetConfig("history_days"), out var days)) _historyDays = Math.Clamp(days, 1, 365);
         if (int.TryParse(_db.GetConfig("quality"), out var quality)) _quality = Math.Clamp(quality, 0, 2);
     }
@@ -94,6 +96,15 @@ public sealed class AgentSettings
         get => _askBeforeConnect;
         set { _askBeforeConnect = value; Save("ask_before_connect", value); }
     }
+
+    /// <summary>Video uses far less data than a stream of pictures. Applies to new connections.</summary>
+    public bool SendVideo
+    {
+        get => _sendVideo;
+        set { _sendVideo = value; Save("send_video", value); }
+    }
+
+    public int VideoBitrate => _quality switch { 0 => 2_500_000, 2 => 8_000_000, _ => 4_000_000 };
 
     public bool CheckUpdates
     {

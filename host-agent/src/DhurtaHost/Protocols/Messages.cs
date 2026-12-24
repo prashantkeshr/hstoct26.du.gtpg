@@ -43,6 +43,8 @@ public sealed class ClientMessage
 
     // Sent with Auth by viewers that take binary frames and acknowledge them
     [JsonPropertyName("binary")] public bool Binary { get; set; }
+    // Sent with Auth by viewers that can play H.264
+    [JsonPropertyName("video")] public bool Video { get; set; }
 
     // Clipboard and typed text
     [JsonPropertyName("text")] public string? Text { get; set; }

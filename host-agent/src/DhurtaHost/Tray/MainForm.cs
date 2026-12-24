@@ -12,10 +12,10 @@ public sealed record AgentStatus(
     bool NotifyOnConnect, bool RecordHistory, bool KeepAwake, int HistoryDays, int Quality,
     bool AllowAudio, bool AllowFiles, IReadOnlyList<SharedFile> Shared,
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
-    bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode,
+    bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode, bool SendVideo,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History);
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates }
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
@@ -294,6 +294,7 @@ public sealed class MainForm : Form
             Option(AgentOption.AllowClipboard, "Allow clipboard sharing"),
             Option(AgentOption.AllowAudio, "Share PC sound (what you hear, not the microphone)"),
             Heading("Picture quality"), _quality,
+            Option(AgentOption.SendVideo, "Send the picture as video (uses much less data)"),
             Heading("Privacy"),
             Option(AgentOption.NotifyOnConnect, "Notify me when a device connects"),
             Option(AgentOption.RecordHistory, "Record connection history"),
@@ -370,6 +371,7 @@ public sealed class MainForm : Form
         Set(AgentOption.AllowFiles, s.AllowFiles);
         Set(AgentOption.AskBeforeConnect, s.AskBeforeConnect);
         Set(AgentOption.CheckUpdates, s.CheckUpdates);
+        Set(AgentOption.SendVideo, s.SendVideo);
         (_updateState.Text, _update.Text, _update.Enabled) = (s.UpdateStatus, s.UpdateAction, !s.UpdateBusy);
         _twoFactorState.Text = s.TwoFactor ? "On" : "Off";
         _twoFactorState.ForeColor = s.TwoFactor ? Good : Warn;

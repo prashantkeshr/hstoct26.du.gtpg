@@ -276,7 +276,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.AllowAudio, _settings.AllowFiles, _files.Shared,
             _settings.AskBeforeConnect, _security.TwoFactorOn, _security.Trusted.Count,
             _settings.CheckUpdates, _updateStatus,
-            _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode,
+            _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode, _settings.SendVideo,
             _sessions.Connections, _accessLog.Recent()));
     }
 
@@ -301,6 +301,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             case AgentOption.KeepAwake: _settings.KeepAwake = value; break;
             case AgentOption.AllowAudio: _settings.AllowAudio = value; break;
             case AgentOption.AllowFiles: _settings.AllowFiles = value; break;
+            case AgentOption.SendVideo: _settings.SendVideo = value; break;
             case AgentOption.CheckUpdates: _settings.CheckUpdates = value; break;
             case AgentOption.AskBeforeConnect:
                 _settings.AskBeforeConnect = value;
