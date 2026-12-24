@@ -179,6 +179,12 @@ public sealed class WebSocketHandler
                 return;
             }
 
+            // Record who this is before anyone is asked about it
+            client = client.With(msg.Device);
+            if (dbSession.Method is { } method) client = client.Note($"Signed in with: {method}");
+            if (msg.Device?.GetValueOrDefault("browserId") is { Length: > 0 } browserId)
+                client = client.Note(_accessLog.Remember(browserId) ? "First time this browser is seen" : "Browser seen before");
+
             // ── Step 3: the person at the PC may have to accept ───────────
             var (choice, newTrust) = await ApproveAsync(ws, dbSession, msg.Trust, client, ct);
             // It may have been signed out while the question was open
@@ -200,7 +206,7 @@ public sealed class WebSocketHandler
                 fileKey = viewOnly ? null : _files.Grant(client), viewOnly, newTrust), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h), ct);
 
-            var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now);
+            var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now, client.Details);
             _connected[connectionId] = (ws, sessionId, info);
             _accessLog.Add("Connected", client);
             DeviceConnected?.Invoke(info);
@@ -252,7 +258,11 @@ public sealed class WebSocketHandler
             session?.Dispose();
             if (listener is not null) _audio.Unsubscribe(listener);
             if (fileKey is not null) _files.Revoke(fileKey);
-            if (_connected.TryRemove(connectionId, out _)) _accessLog.Add("Disconnected", client);
+            if (_connected.TryRemove(connectionId, out var gone))
+            {
+                var lasted = DateTime.Now - gone.Info.Since;
+                _accessLog.Add("Disconnected", client.Note($"Connected for {(int)lasted.TotalMinutes} min {lasted.Seconds} s"));
+            }
             if (ws.State != WebSocketState.Closed && ws.State != WebSocketState.Aborted)
             {
                 try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None); }

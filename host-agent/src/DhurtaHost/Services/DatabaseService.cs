@@ -88,6 +88,9 @@ public sealed class DatabaseService : IDisposable
 
         AddColumn("sessions", "key_id TEXT");
         AddColumn("sessions", "approval INTEGER NOT NULL DEFAULT 0");
+        AddColumn("sessions", "method TEXT");
+        Exec("DELETE FROM sessions WHERE is_revoked = 1 OR datetime(expires_at) < datetime('now')");
+        Exec("UPDATE sessions SET client_ip = ''");
 
         // Generate JWT signing secret on first run
         if (GetConfig("jwt_secret") is null)
@@ -193,8 +196,8 @@ public sealed class DatabaseService : IDisposable
     {
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = """
-            INSERT INTO sessions(id,user_id,device_id,refresh_token_hash,created_at,expires_at,is_revoked,client_ip,key_id,approval)
-            VALUES(@id,@uid,@did,@rth,@ca,@ea,0,@ip,@kid,@ap)
+            INSERT INTO sessions(id,user_id,device_id,refresh_token_hash,created_at,expires_at,is_revoked,client_ip,key_id,approval,method)
+            VALUES(@id,@uid,@did,@rth,@ca,@ea,0,@ip,@kid,@ap,@me)
             """;
         cmd.Parameters.AddWithValue("@id", s.Id);
         cmd.Parameters.AddWithValue("@uid", s.UserId);
@@ -205,6 +208,7 @@ public sealed class DatabaseService : IDisposable
         cmd.Parameters.AddWithValue("@ip", s.ClientIp);
         cmd.Parameters.AddWithValue("@kid", (object?)s.KeyId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@ap", s.Approval);
+        cmd.Parameters.AddWithValue("@me", (object?)s.Method ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 
@@ -356,7 +360,7 @@ public sealed class DatabaseService : IDisposable
         RefreshTokenHash = r.GetString(3), CreatedAt = Utc(r.GetString(4)),
         ExpiresAt = Utc(r.GetString(5)), IsRevoked = r.GetInt32(6) != 0,
         ClientIp = r.GetString(7),
-        KeyId = r.IsDBNull(8) ? null : r.GetString(8), Approval = r.GetInt32(9)
+        KeyId = r.IsDBNull(8) ? null : r.GetString(8), Approval = r.GetInt32(9), Method = r.IsDBNull(10) ? null : r.GetString(10)
     };
 
     private static AccessKey ReadAccessKey(SqliteDataReader r) => new()

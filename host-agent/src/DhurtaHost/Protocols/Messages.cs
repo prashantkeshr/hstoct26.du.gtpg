@@ -23,6 +23,7 @@ public sealed class ClientMessage
 
     // Auth
     [JsonPropertyName("token")] public string? Token { get; set; }
+    [JsonPropertyName("device")] public Dictionary<string, string>? Device { get; set; }
     [JsonPropertyName("trust")] public string? Trust { get; set; }     // set once this device was trusted
 
     // Mouse

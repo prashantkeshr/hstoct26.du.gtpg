@@ -22,6 +22,9 @@ internal static class SecurityDialogs
     private static readonly Color Muted = Color.FromArgb(161, 161, 170);
     private static readonly Color Accent = Color.FromArgb(37, 99, 235);
 
+    // The lines worth reading before deciding
+    private static readonly string[] Summary = ["First time", "Browser seen", "Signed in with", "Country", "Model", "Time zone"];
+
     /// <summary>Asks whether a waiting device may connect. Closes itself if the wait ends.</summary>
     public static Form Approval(ClientInfo client, Action<Approval> answer)
     {
@@ -37,6 +40,7 @@ internal static class SecurityDialogs
         }
         page.Controls.AddRange([
             Note($"{client.Device}\nIP address: {client.Ip}", Ink),
+            Note(string.Join("\n", client.Details.Split('\n').Where(l => Summary.Any(l.StartsWith))), Ink),
             Note("It signed in with your password or an access key. Accept only if this is you or someone you asked to help.", Muted),
             trust,
             Button("Accept with control", Accent, () => Reply(ApprovalChoice.Full)),

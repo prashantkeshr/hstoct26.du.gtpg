@@ -62,8 +62,9 @@ public static class AuthEndpoints
 
             var (accessToken, refreshToken, session) =
                 auth.IssueTokens(user, device.Self.Id, ip);
+            session.Method = security.TwoFactorOn ? "Password and code" : "Password";
             db.InsertSession(session);
-            log.Add("Signed in", ClientInfo.From(ctx));
+            log.Add("Signed in", ClientInfo.From(ctx).Note($"Signed in with: {session.Method}"));
 
             return Results.Ok(new
             {
@@ -112,8 +113,9 @@ public static class AuthEndpoints
             var (accessToken, refreshToken, session) =
                 auth.IssueTokens(owner, device.Self.Id, ip);
             session.KeyId = matchedKey.Id;
+            session.Method = $"Access key “{matchedKey.Label}”";
             db.InsertSession(session);
-            log.Add("Signed in", ClientInfo.From(ctx));
+            log.Add("Signed in", ClientInfo.From(ctx).Note($"Signed in with: {session.Method}"));
 
             return Results.Ok(new
             {
@@ -156,6 +158,7 @@ public static class AuthEndpoints
             newSession.ExpiresAt = session.ExpiresAt;
             newSession.KeyId = session.KeyId;
             newSession.Approval = session.Approval;
+            newSession.Method = session.Method;
             db.InsertSession(newSession);
 
             return Results.Ok(new

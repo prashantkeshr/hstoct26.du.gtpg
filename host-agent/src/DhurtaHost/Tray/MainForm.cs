@@ -3,7 +3,7 @@ using QRCoder;
 
 namespace DhurtaHost.Tray;
 
-public sealed record LiveConnection(string Id, string Device, string Ip, DateTime Since);
+public sealed record LiveConnection(string Id, string Device, string Ip, DateTime Since, string Details = "");
 
 public sealed record AgentStatus(
     bool RemoteAccess, bool TunnelInstalled, bool TunnelRunning, string? PublicUrl,
@@ -166,6 +166,17 @@ public sealed class MainForm : Form
                 DisconnectRequested?.Invoke(id);
         };
 
+        _history.CellDoubleClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && _history.Rows[e.RowIndex].Tag is string text) ShowDetails(text);
+        };
+        _live.CellDoubleClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && _live.Columns[e.ColumnIndex] is not DataGridViewButtonColumn
+                && _live.Rows[e.RowIndex].Tag is string id && _details.TryGetValue(id, out var text))
+                ShowDetails(text);
+        };
+
         var signOut = ActionButton("Sign out all devices", Card);
         signOut.Click += (_, _) =>
         {
@@ -178,7 +189,7 @@ public sealed class MainForm : Form
             if (Confirm("Delete the whole connection history?")) ClearHistoryRequested?.Invoke();
         };
 
-        page.Controls.AddRange([Heading("Connected now"), _live, signOut, Heading("History"), _history, clear,
+        page.Controls.AddRange([Heading("Connected now"), _live, signOut, Heading("History"), Text("Double-click a line to see everything known about that device.", 8.5f, Muted), _history, clear,
             Text("The IP address is the one the internet sees, not the phone's address on your Wi-Fi. Hover a cell to see it in full. A device that holds an access key can sign in again until you revoke the key in the web app.", 8.5f, Muted)]);
         return page;
     }
@@ -261,6 +272,24 @@ public sealed class MainForm : Form
         return page;
     }
 
+    private readonly Dictionary<string, string> _details = new();
+
+    private void ShowDetails(string text)
+    {
+        using var window = new Form
+        {
+            Text = "Dhurta Host: device details", Icon = Icon, StartPosition = FormStartPosition.CenterParent,
+            ClientSize = LogicalToDeviceUnits(new Size(520, 420)), BackColor = Back, MinimizeBox = false,
+        };
+        window.Controls.Add(new TextBox
+        {
+            Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical,
+            BorderStyle = BorderStyle.None, BackColor = Card, ForeColor = Ink, Font = new Font("Consolas", 9.5f),
+            Text = text.ReplaceLineEndings(), TabStop = false,
+        });
+        window.ShowDialog(this);
+    }
+
     public void Apply(AgentStatus s)
     {
         _applying = true;
@@ -285,11 +314,14 @@ public sealed class MainForm : Form
         _device.Text = $"{s.DeviceName}  ·  {s.Screen}  ·  version {s.Version}";
         _pages[1].Tab.Text = s.Connections.Count > 0 ? $"Devices ({s.Connections.Count})" : "Devices";
 
+        _details.Clear();
+        foreach (var c in s.Connections) _details[c.Id] = $"{c.Device}\nIP address: {c.Ip}\nConnected: {c.Since:dd MMM yyyy HH:mm:ss}\n\n{c.Details}";
+
         // Grids are rebuilt only on change so scrolling and clicks are not interrupted
         Fill(_live, ref _liveShown, s.Connections.Select(c =>
             (Tag: c.Id, Cells: new object[] { c.Device, c.Ip, c.Since.ToString("HH:mm") })));
         Fill(_history, ref _historyShown, s.History.Select(h =>
-            (Tag: "", Cells: new object[] { h.At.ToString("dd MMM HH:mm"), h.Event, h.Device, h.Ip })));
+            (Tag: $"{h.Event}\n{h.At:dd MMM yyyy HH:mm:ss}\n{h.Device}\nIP address: {h.Ip}\n\n{h.Details}", Cells: new object[] { h.At.ToString("dd MMM HH:mm"), h.Event, h.Device, h.Ip })));
 
         Set(AgentOption.RemoteAccess, s.RemoteAccess);
         Set(AgentOption.AllowInput, s.AllowInput);

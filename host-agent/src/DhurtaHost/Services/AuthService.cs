@@ -118,7 +118,7 @@ public sealed class AuthService
             RefreshTokenHash = refreshHash,
             CreatedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.AddDays(RefreshTokenDays),
-            ClientIp = clientIp,
+            ClientIp = "",      // addresses live only in the history, which the owner controls
         };
 
         return (accessToken, refreshToken, session);

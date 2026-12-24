@@ -83,11 +83,13 @@ public sealed class TrayApplicationContext : ApplicationContext
             _sessions.DisconnectAll();
             Refresh();
         };
-        _form.ForgetDevicesRequested += () => { _security.ForgetAll(); Refresh(); };
+        _form.ForgetDevicesRequested += () => { _security.ForgetAll(); Record("Trusted devices forgotten"); Refresh(); };
         _form.TwoFactorRequested += () =>
         {
-            if (!_security.TwoFactorOn) SecurityDialogs.SetUpTwoFactor(_form, _security, _device.Self.Name);
+            var was = _security.TwoFactorOn;
+            if (!was) SecurityDialogs.SetUpTwoFactor(_form, _security, _device.Self.Name);
             else if (_form.Confirm("Turn off two-step sign-in? Your password alone will be enough again.")) _security.Disable();
+            if (was != _security.TwoFactorOn) Record(was ? "Two-step turned off" : "Two-step turned on");
             Refresh();
         };
         _form.ChangePasswordRequested += () =>
@@ -100,6 +102,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _db.RevokeAllUserSessions(owner.Id);
                 _security.ForgetAll();
                 _sessions.DisconnectAll();
+                Record("Password changed");
             });
             Refresh();
         };
@@ -120,6 +123,8 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         if (!startHidden) ShowWindow();
     }
+
+    private void Record(string what) => _accessLog.Add(what, new ClientInfo("", "This PC"));
 
     // Called from a connection's thread; the question itself belongs on the window thread
     private async Task<Approval> AskApproval(ClientInfo client, CancellationToken ct)
@@ -198,7 +203,10 @@ public sealed class TrayApplicationContext : ApplicationContext
             case AgentOption.KeepAwake: _settings.KeepAwake = value; break;
             case AgentOption.AllowAudio: _settings.AllowAudio = value; break;
             case AgentOption.AllowFiles: _settings.AllowFiles = value; break;
-            case AgentOption.AskBeforeConnect: _settings.AskBeforeConnect = value; break;
+            case AgentOption.AskBeforeConnect:
+                _settings.AskBeforeConnect = value;
+                Record(value ? "Approval turned on" : "Approval turned off");
+                break;
         }
         Refresh();
     }

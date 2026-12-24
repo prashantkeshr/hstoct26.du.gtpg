@@ -31,6 +31,7 @@ public sealed class Session
     public bool IsRevoked { get; set; }
     public string ClientIp { get; set; } = string.Empty;
     public string? KeyId { get; set; }      // access key used to sign in, if any
+    public string? Method { get; set; }     // how they signed in, for the history
     public int Approval { get; set; }       // 0 not asked, otherwise an ApprovalChoice
 }
 

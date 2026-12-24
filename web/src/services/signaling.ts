@@ -1,5 +1,6 @@
 import type { ServerMessage } from '../types'
 import { getEndpoint, getAccessToken, refreshTokens } from './auth'
+import { deviceInfo } from './deviceInfo'
 
 type MessageHandler = (msg: ServerMessage) => void
 type StateHandler = (state: 'connecting' | 'connected' | 'disconnected' | 'error') => void
@@ -45,9 +46,10 @@ export class SignalingClient {
       return
     }
 
-    this.ws.onopen = () => {
+    this.ws.onopen = async () => {
       // Send auth as the first message (JWT in message body, not URL)
-      this.send({ type: 'Auth', token, binary: true, trust: localStorage.getItem(this.trustKey) ?? undefined })
+      const device = await deviceInfo().catch(() => undefined)
+      this.send({ type: 'Auth', token, device, binary: true, trust: localStorage.getItem(this.trustKey) ?? undefined })
     }
 
     this.ws.onmessage = (ev) => {

@@ -319,6 +319,12 @@ export default function Auth() {
             </div>
           )}
 
+          {(step === 'login' || step === 'key') && (
+            <p className="mt-4 text-[11px] text-zinc-500">
+              The PC you connect to records your IP address, browser and device details, when you connected and which files you moved.
+            </p>
+          )}
+
           {/* Change endpoint */}
           {step !== 'endpoint' && (
             <button

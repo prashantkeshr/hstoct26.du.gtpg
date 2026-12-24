@@ -24,7 +24,7 @@ public static class FileEndpoints
             AccessLog log) =>
         {
             if (!settings.AllowFiles || files.Redeem(ticket) is not { } found) return Results.NotFound();
-            log.Add("File sent", found.Grant.Client);
+            log.Add("File sent", found.Grant.Client.Note($"File: {found.File.Name}"));
             return Results.File(found.File.Path, "application/octet-stream", found.File.Name, enableRangeProcessing: true);
         });
 
@@ -82,7 +82,7 @@ public static class FileEndpoints
                 if (saved is not null)
                 {
                     grant.Received[saved] = Path.Combine(files.ReceiveFolder, saved);
-                    log.Add("File received", grant.Client);
+                    log.Add("File received", grant.Client.Note($"File: {saved}"));
                 }
                 return Results.Ok(new { saved });
             }
