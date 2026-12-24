@@ -5,7 +5,11 @@ using System.Text.RegularExpressions;
 namespace DhurtaHost.Services;
 
 public sealed record SharedFile(string Id, string Name, long Size, string Path);
-public sealed record FileGrant(ClientInfo Client);
+public sealed record FileGrant(ClientInfo Client)
+{
+    /// <summary>Saved name → full path, for files this connection sent.</summary>
+    public ConcurrentDictionary<string, string> Received { get; } = new();
+}
 
 /// <summary>
 /// Files move only for a device with a live connection (its grant key), only into one
@@ -68,6 +72,18 @@ public sealed partial class FileTransferService
             ? (file, grant) : null;
     }
 
+    /// <summary>Moves received files into a folder the PC itself chose.</summary>
+    public static void Move(FileGrant grant, IEnumerable<string> names, string folder)
+    {
+        foreach (var name in names)
+        {
+            if (!grant.Received.TryGetValue(name, out var path) || !System.IO.File.Exists(path)) continue;
+            var target = FreeName(folder, name);
+            System.IO.File.Move(path, target);
+            grant.Received.TryRemove(name, out _);
+        }
+    }
+
     // ── Device → PC, in chunks because the tunnel limits request size ─────
     /// <returns>The saved name once the last chunk has arrived, otherwise null.</returns>
     public async Task<string?> WriteChunkAsync(
@@ -93,7 +109,7 @@ public sealed partial class FileTransferService
             if (file.Length < total) return null;
         }
 
-        var target = FreeName(SafeName(name));
+        var target = FreeName(ReceiveFolder, SafeName(name));
         System.IO.File.Move(part, target);
         return System.IO.Path.GetFileName(target);
     }
@@ -110,11 +126,11 @@ public sealed partial class FileTransferService
         return clean;
     }
 
-    private string FreeName(string name)
+    private static string FreeName(string folder, string name)
     {
-        var path = System.IO.Path.Combine(ReceiveFolder, name);
+        var path = System.IO.Path.Combine(folder, name);
         for (var n = 2; System.IO.File.Exists(path) || Directory.Exists(path); n++)
-            path = System.IO.Path.Combine(ReceiveFolder,
+            path = System.IO.Path.Combine(folder,
                 $"{System.IO.Path.GetFileNameWithoutExtension(name)} ({n}){System.IO.Path.GetExtension(name)}");
         return path;
     }

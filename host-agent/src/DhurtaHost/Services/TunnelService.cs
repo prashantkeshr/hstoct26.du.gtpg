@@ -65,6 +65,7 @@ public sealed class TunnelService : IDisposable
 
         _running = true;
         _cloudflared.Start();
+        ChildProcessJob.Add(_cloudflared);
         _cloudflared.BeginOutputReadLine();
         _cloudflared.BeginErrorReadLine();
     }

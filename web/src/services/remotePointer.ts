@@ -122,6 +122,8 @@ export function createRemotePointer({ send, screen, view, setView }: Options) {
   }
 
   return {
+    /** PC screen position under a mouse or finger on the picture */
+    locate: toScreen,
     down(e: React.PointerEvent<HTMLCanvasElement>) {
       e.preventDefault()
       const canvas = e.currentTarget

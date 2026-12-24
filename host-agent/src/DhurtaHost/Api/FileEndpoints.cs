@@ -28,6 +28,48 @@ public static class FileEndpoints
             return Results.File(found.File.Path, "application/octet-stream", found.File.Name, enableRangeProcessing: true);
         });
 
+        // Puts just-sent files where the user dropped or pasted them
+        group.MapPost("/place", async (PlaceRequest req, FileTransferService files, AgentSettings settings,
+            DropTargetService targets, ClipboardService clipboard, InputService input, ScreenCaptureService capture,
+            HttpContext ctx) =>
+        {
+            if (Allowed(files, settings, ctx) is not { } grant) return Denied(settings);
+            var names = (req.Names ?? []).Take(100).Where(grant.Received.ContainsKey).Distinct().ToList();
+            // Putting files elsewhere is remote control, so view-only keeps them in Downloads
+            if (names.Count == 0 || !settings.AllowInput) return Results.Ok(new { where = "downloads" });
+
+            var drop = req.Mode == "drop";
+            var (x, y) = ((int)req.X, (int)req.Y);
+            var folder = drop
+                ? await targets.FolderAtAsync(x + SystemInformation.VirtualScreen.Left, y + SystemInformation.VirtualScreen.Top)
+                : await targets.ForegroundFolderAsync();
+            try
+            {
+                if (folder is not null)
+                {
+                    FileTransferService.Move(grant, names, folder);
+                    return Results.Ok(new { where = "folder", folder = Path.GetFileName(folder.TrimEnd('\\')) });
+                }
+                if (!settings.AllowClipboard) return Results.Ok(new { where = "downloads" });
+
+                await clipboard.SetFilesAsync(names.Select(n => grant.Received[n]).ToList());
+                if (drop)
+                {
+                    input.MouseMove(x, y);
+                    input.MouseButton("left", true);
+                    input.MouseButton("left", false);
+                    await Task.Delay(150);
+                }
+                foreach (var (code, down) in new[] { ("ControlLeft", true), ("KeyV", true), ("KeyV", false), ("ControlLeft", false) })
+                    input.KeyEvent(null, code, down);
+                return Results.Ok(new { where = "app" });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.ExternalException)
+            {
+                return Results.Conflict(new { error = "Could not place it there. The file is in Downloads\\Dhurta." });
+            }
+        });
+
         group.MapPost("/upload/{uploadId}", async (string uploadId, string name, long offset, long total,
             FileTransferService files, AgentSettings settings, AccessLog log, HttpContext ctx) =>
         {
@@ -37,7 +79,11 @@ public static class FileEndpoints
             try
             {
                 var saved = await files.WriteChunkAsync(uploadId, name, offset, total, ctx.Request.Body, ctx.RequestAborted);
-                if (saved is not null) log.Add("File received", grant.Client);
+                if (saved is not null)
+                {
+                    grant.Received[saved] = Path.Combine(files.ReceiveFolder, saved);
+                    log.Add("File received", grant.Client);
+                }
                 return Results.Ok(new { saved });
             }
             catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
@@ -53,3 +99,5 @@ public static class FileEndpoints
     private static IResult Denied(AgentSettings settings) =>
         settings.AllowFiles ? Results.Unauthorized() : Results.StatusCode(403);
 }
+
+public sealed record PlaceRequest(string[]? Names, string? Mode, double X, double Y);

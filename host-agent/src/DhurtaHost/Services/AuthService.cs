@@ -124,15 +124,22 @@ public sealed class AuthService
         return (accessToken, refreshToken, session);
     }
 
-    public ClaimsPrincipal? ValidateAccessToken(string token)
+    public bool VerifyRefreshToken(string refreshToken, string storedHash) =>
+        CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(HashKeyMaterial(refreshToken)), Encoding.UTF8.GetBytes(storedHash));
+
+    /// <param name="allowExpired">Only for renewal, where the refresh token proves the caller.</param>
+    public ClaimsPrincipal? ValidateAccessToken(string token, bool allowExpired = false)
     {
         if (_tokenValidation is null) return null;
+        var rules = _tokenValidation.Clone();
+        rules.ValidateLifetime = !allowExpired;
         try
         {
             // MapInboundClaims = false preserves original JWT claim names (sub, jti, etc.)
             // rather than remapping them to ClaimTypes.* URN strings.
             var handler = new JwtSecurityTokenHandler { MapInboundClaims = false };
-            return handler.ValidateToken(token, _tokenValidation, out _);
+            return handler.ValidateToken(token, rules, out _);
         }
         catch
         {

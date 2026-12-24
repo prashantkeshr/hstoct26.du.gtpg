@@ -1,5 +1,5 @@
 import type { ServerMessage } from '../types'
-import { getEndpoint, getAccessToken } from './auth'
+import { getEndpoint, getAccessToken, refreshTokens } from './auth'
 
 type MessageHandler = (msg: ServerMessage) => void
 type StateHandler = (state: 'connecting' | 'connected' | 'disconnected' | 'error') => void
@@ -14,6 +14,7 @@ export class SignalingClient {
   private reconnectAttempts = 0
   private maxReconnectAttempts = 8
   private closed = false
+  private renewed = false
 
   constructor(onMessage: MessageHandler, onStateChange: StateHandler, onFrame: (jpeg: ArrayBuffer) => void) {
     this.onFrame = onFrame
@@ -55,9 +56,16 @@ export class SignalingClient {
         const msg = JSON.parse(ev.data as string) as ServerMessage
         if (msg.type === 'AuthOk') {
           this.reconnectAttempts = 0
+          this.renewed = false
           this.onStateChange('connected')
           this.startPing()
         } else if (msg.type === 'AuthFail') {
+          if (!this.renewed) {
+            // The sign-in token lasts 15 minutes; renew it once and try again
+            this.renewed = true
+            this.renew()
+            return
+          }
           this.closed = true
           this.onStateChange('error')
           this.ws?.close()
@@ -78,6 +86,19 @@ export class SignalingClient {
     this.ws.onerror = () => {
       // onclose fires after onerror — reconnect logic handled there
     }
+  }
+
+  private renew(): void {
+    const ws = this.ws!
+    ws.onclose = null
+    ws.onmessage = null
+    ws.close()
+    this.stopPing()
+    refreshTokens().then((ok) => {
+      if (this.closed) return
+      if (ok) this.connect()
+      else this.onStateChange('error')
+    })
   }
 
   send(msg: Record<string, unknown>): void {

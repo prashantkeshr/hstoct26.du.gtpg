@@ -1,41 +1,40 @@
+using System.Collections.Specialized;
+
 namespace DhurtaHost.Services;
 
-// Clipboard must run on an STA thread. Each operation spawns a short-lived
-// STA thread so the main async pipeline is never blocked.
 public sealed class ClipboardService
 {
-    public Task SetTextAsync(string text)
+    public Task SetTextAsync(string text) => Sta.Run(() =>
     {
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var t = new Thread(() =>
-        {
-            try
-            {
-                Clipboard.SetText(text, TextDataFormat.UnicodeText);
-                tcs.SetResult();
-            }
-            catch (Exception ex) { tcs.SetException(ex); }
-        });
-        t.SetApartmentState(ApartmentState.STA);
-        t.IsBackground = true;
-        t.Start();
-        return tcs.Task;
-    }
+        Clipboard.SetText(text, TextDataFormat.UnicodeText);
+        return true;
+    });
 
-    public Task<string?> GetTextAsync()
+    public Task<string?> GetTextAsync() => Sta.Run(() =>
+        Clipboard.ContainsText() ? Clipboard.GetText(TextDataFormat.UnicodeText) : null);
+
+    public Task<IReadOnlyList<string>> GetFilesAsync() => Sta.Run<IReadOnlyList<string>>(() =>
+        Clipboard.ContainsFileDropList() ? Clipboard.GetFileDropList().Cast<string>().ToList() : []);
+
+    // Offered both as files and, for a single picture, as an image so chat and paint apps accept it
+    public Task SetFilesAsync(IReadOnlyList<string> paths) => Sta.Run(() =>
     {
-        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var t = new Thread(() =>
+        var data = new DataObject();
+        var list = new StringCollection();
+        list.AddRange(paths.ToArray());
+        data.SetFileDropList(list);
+        Image? image = null;
+        if (paths.Count == 1 && Path.GetExtension(paths[0]).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp")
         {
             try
             {
-                tcs.SetResult(Clipboard.ContainsText() ? Clipboard.GetText(TextDataFormat.UnicodeText) : null);
+                image = Image.FromStream(new MemoryStream(File.ReadAllBytes(paths[0])));
+                data.SetImage(image);
             }
-            catch (Exception ex) { tcs.SetException(ex); }
-        });
-        t.SetApartmentState(ApartmentState.STA);
-        t.IsBackground = true;
-        t.Start();
-        return tcs.Task;
-    }
+            catch (ArgumentException) { /* not really a picture; the file is enough */ }
+        }
+        Clipboard.SetDataObject(data, copy: true);
+        image?.Dispose();
+        return true;
+    });
 }

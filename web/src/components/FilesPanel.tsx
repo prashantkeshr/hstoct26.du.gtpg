@@ -3,7 +3,9 @@ import { downloadFile, listFiles, uploadFile, type SharedFile } from '../service
 
 const size = (bytes: number) => bytes < 1_048_576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`
 
-export default function FilesPanel({ fileKey, onClose }: { fileKey: string; onClose: () => void }) {
+interface Props { fileKey: string; onClose: () => void; onPasteFiles: (files: File[]) => void }
+
+export default function FilesPanel({ fileKey, onClose, onPasteFiles }: Props) {
   const [files, setFiles] = useState<SharedFile[]>([])
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
@@ -37,6 +39,12 @@ export default function FilesPanel({ fileKey, onClose }: { fileKey: string; onCl
             <input type="file" multiple className="sr-only" disabled={busy}
               onChange={(e) => { if (e.target.files?.length) send(e.target.files); e.target.value = '' }} />
           </label>
+          <label className="btn-secondary w-full cursor-pointer mt-2">
+            Send and paste into the open window
+            <input type="file" multiple className="sr-only"
+              onChange={(e) => { if (e.target.files?.length) onPasteFiles(Array.from(e.target.files)); e.target.value = '' }} />
+          </label>
+          <p className="text-xs text-zinc-500 mt-2">On a computer you can also drag files onto the picture: onto the desktop or a folder to save them there.</p>
         </div>
 
         <div>
@@ -44,7 +52,7 @@ export default function FilesPanel({ fileKey, onClose }: { fileKey: string; onCl
             <h2 className="text-sm font-semibold text-white">Shared by the PC</h2>
             <button type="button" onClick={refresh} className="text-xs text-blue-400">Refresh</button>
           </div>
-          {files.length === 0 && <p className="text-xs text-zinc-500">Nothing yet. On the PC, open Dhurta Host → Files → Share files.</p>}
+          {files.length === 0 && <p className="text-xs text-zinc-500">Nothing yet. Copy files on the PC and tap Copy here, or use Dhurta Host → Files → Share files.</p>}
           <ul className="space-y-1.5">
             {files.map((file) => (
               <li key={file.id} className="flex items-center gap-2 text-xs">

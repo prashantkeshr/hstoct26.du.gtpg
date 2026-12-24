@@ -8,6 +8,7 @@ import Tips from '../components/Tips'
 import Troubleshooting from '../components/Troubleshooting'
 import FilesPanel from '../components/FilesPanel'
 import { createAudioPlayer, isAudioPacket } from '../services/audioPlayer'
+import { placeFiles, uploadFile } from '../services/files'
 import { createRemotePointer, type View } from '../services/remotePointer'
 import type { ServerMessage } from '../types'
 import { ServerMessageType } from '../types'
@@ -36,6 +37,8 @@ export default function Workspace() {
   const framesRef = useRef(0)
   const pingSentRef = useRef(0)
   const audioRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null)
+  const fileKeyRef = useRef('')
+  const sendFilesRef = useRef<(files: File[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => void>(() => {})
 
   const [sound, setSound] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
@@ -209,6 +212,7 @@ export default function Workspace() {
       case ServerMessageType.AuthOk:
         setFeatures({ textInput: !!msg.textInput, drawsCursor: !!msg.drawsCursor })
         setRemote({ audio: !!msg.audio, fileKey: msg.fileKey ?? '' })
+        fileKeyRef.current = msg.fileKey ?? ''
         // Keep listening after a reconnect
         if (audioRef.current) signalingRef.current?.send({ type: 'Audio', down: true })
         setStateAndRef('auth')
@@ -279,6 +283,11 @@ export default function Workspace() {
           showToast(msg.message ?? 'Sound is off on the PC.')
           break
         }
+        if (msg.code === 'FILES_COPIED') {
+          setFilesOpen(true)
+          showToast(msg.message ?? 'Files ready to download.')
+          break
+        }
         setErrorMsg(msg.message ?? 'An error occurred.')
         break
     }
@@ -306,6 +315,12 @@ export default function Workspace() {
       e.preventDefault()
 
       const text = e.clipboardData?.getData('text/plain')
+      // A copied file or screenshot is sent over and pasted on the PC
+      const files = Array.from(e.clipboardData?.files ?? [])
+      if (!text && files.length) {
+        sendFilesRef.current(files, 'paste')
+        return
+      }
       if (text) {
         const message = { type: 'ClipboardSet', text }
         if (new TextEncoder().encode(JSON.stringify(message)).length > MAX_CLIPBOARD_MESSAGE_BYTES) {
@@ -386,6 +401,77 @@ export default function Workspace() {
     else showToast('Update Dhurta Host on your PC to transfer files.')
   }
 
+  const sendFiles = async (files: File[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => {
+    const key = fileKeyRef.current
+    if (!key) {
+      showToast('Update Dhurta Host on your PC to send files.')
+      return
+    }
+    try {
+      const names: string[] = []
+      for (const file of files) {
+        names.push(await uploadFile(key, file, (f) => showToast(`Sending ${file.name}: ${Math.round(f * 100)}%`)))
+      }
+      showToast(await placeFiles(key, names, mode, at))
+    } catch (e) {
+      showToast(e instanceof Error && e.name !== 'TypeError' && e.name !== 'NotReadableError'
+        ? e.message : 'Could not send it. Folders cannot be sent; zip them first.')
+    }
+  }
+  sendFilesRef.current = sendFiles
+
+  // Text goes through the PC's clipboard, then Ctrl+V
+  const pasteText = (text: string) => {
+    const message = { type: 'ClipboardSet', text }
+    if (new TextEncoder().encode(JSON.stringify(message)).length > MAX_CLIPBOARD_MESSAGE_BYTES) {
+      showToast('Too large to paste (limit about 60 KB)')
+      return
+    }
+    send(message)
+    for (const [type, key, code] of [['KeyDown', 'Control', 'ControlLeft'], ['KeyDown', 'v', 'KeyV'], ['KeyUp', 'v', 'KeyV'], ['KeyUp', 'Control', 'ControlLeft']]) {
+      send({ type, key, code })
+    }
+    showToast('Pasted to host')
+  }
+
+  // Phones have no Ctrl+V, so this reads the clipboard of this device on request
+  const pasteFromDevice = async () => {
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        if (item.types.includes('text/plain')) {
+          pasteText(await (await item.getType('text/plain')).text())
+          return
+        }
+        const image = item.types.find((t) => t.startsWith('image/'))
+        if (image) {
+          const blob = await item.getType(image)
+          sendFiles([new File([blob], `pasted.${image.split('/')[1]}`, { type: image })], 'paste')
+          return
+        }
+      }
+      showToast('Nothing to paste')
+    } catch {
+      showToast('The browser did not allow reading the clipboard.')
+    }
+  }
+
+  const drop = (e: React.DragEvent) => {
+    e.preventDefault()
+    if (state !== 'streaming' || !canvasRef.current) return
+    const at = pointer.locate(canvasRef.current, { x: e.clientX, y: e.clientY })
+    const files = Array.from(e.dataTransfer.files)
+    if (files.length) {
+      sendFiles(files, 'drop', at)
+      return
+    }
+    const text = e.dataTransfer.getData('text/plain')
+    if (!text) return
+    send({ type: 'MouseMove', ...at })
+    send({ type: 'MouseButton', button: 'left', down: true })
+    send({ type: 'MouseButton', button: 'left', down: false })
+    pasteText(text)
+  }
+
   const disconnect = () => {
     signalingRef.current?.disconnect()
     setStateAndRef('closed')
@@ -395,7 +481,8 @@ export default function Workspace() {
   const toolButton = 'shrink-0 h-8 px-2.5 rounded-md text-xs text-zinc-200 hover:bg-surface-3'
 
   return (
-    <div ref={containerRef} className="relative w-full h-[100dvh] bg-black flex flex-col overflow-hidden" tabIndex={-1}>
+    <div ref={containerRef} className="relative w-full h-[100dvh] bg-black flex flex-col overflow-hidden" tabIndex={-1}
+      onDragOver={(e) => e.preventDefault()} onDrop={drop}>
       {/* Picture */}
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <div className="w-full h-full" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
@@ -418,7 +505,8 @@ export default function Workspace() {
 
       {keyboard && state === 'streaming' && <KeyboardBar send={send} canType={features.textInput} />}
       {tips && <Tips onClose={() => setTips(false)} />}
-      {filesOpen && state === 'streaming' && <FilesPanel fileKey={remote.fileKey} onClose={() => setFilesOpen(false)} />}
+      {filesOpen && state === 'streaming' && <FilesPanel fileKey={remote.fileKey} onClose={() => setFilesOpen(false)}
+        onPasteFiles={(files) => { setFilesOpen(false); sendFiles(files, 'paste') }} />}
 
       {/* Overlay */}
       {showOverlay && (
@@ -493,6 +581,7 @@ export default function Workspace() {
                 </button>
                 {view.scale > 1 && <button type="button" className={toolButton} onClick={() => setView({ scale: 1, x: 0, y: 0 })}>Fit</button>}
                 <button type="button" className={toolButton} title="Copy the PC's clipboard to this device" onClick={() => send({ type: 'ClipboardGet' })}>Copy</button>
+                <button type="button" className={toolButton} title="Paste this device's clipboard on the PC" onClick={pasteFromDevice}>Paste</button>
                 <button type="button" className={toolButton} onClick={() => setTips(true)}>Tips</button>
                 <button type="button" className={`${toolButton} !text-red-400`} onClick={disconnect}>Disconnect</button>
               </>

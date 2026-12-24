@@ -29,6 +29,21 @@ export async function uploadFile(key: string, file: File, onProgress: (fraction:
   }
 }
 
+/** Moves just-sent files to where they were dropped, or to the window in front. Returns what happened. */
+export async function placeFiles(key: string, names: string[], mode: 'drop' | 'paste', at = { x: 0, y: 0 }): Promise<string> {
+  const res = await fetch(url('/place'), {
+    method: 'POST',
+    headers: { 'X-File-Key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ names, mode, ...at }),
+  })
+  if (res.status === 404) return 'Saved in Downloads\\Dhurta. Update Dhurta Host to drop files in place.'
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) return body.error ?? 'Saved in Downloads\\Dhurta.'
+  if (body.where === 'folder') return `Saved in ${body.folder}`
+  if (body.where === 'app') return 'Pasted into the app on the PC'
+  return 'Saved in Downloads\\Dhurta'
+}
+
 // The browser downloads it itself, so large files are not held in memory
 export async function downloadFile(key: string, file: SharedFile) {
   const { ticket } = await request(`/${file.id}/ticket`, key, { method: 'POST' })

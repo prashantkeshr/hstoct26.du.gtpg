@@ -118,6 +118,7 @@ public partial class Program
         builder.Services.AddSingleton<AccessLog>();
         builder.Services.AddSingleton<AudioService>();
         builder.Services.AddSingleton<FileTransferService>();
+        builder.Services.AddSingleton<DropTargetService>();
         builder.Services.AddSingleton<WebSocketHandler>();
 
         builder.Services.AddCors();

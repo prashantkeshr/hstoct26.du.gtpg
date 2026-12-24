@@ -124,13 +124,14 @@ public static class AuthEndpoints
                 return Results.Unauthorized();
 
             // Validate current access token (even if expired, get session id)
-            var principal = auth.ValidateAccessToken(req.AccessToken ?? "");
+            var principal = auth.ValidateAccessToken(req.AccessToken ?? "", allowExpired: true);
             var sessionId = principal is not null ? auth.GetSessionId(principal) : null;
 
             if (sessionId is null) return Results.Unauthorized();
 
             var session = db.GetSessionById(sessionId);
-            if (session is null || session.ExpiresAt < DateTime.UtcNow)
+            if (session is null || session.ExpiresAt < DateTime.UtcNow
+                || !auth.VerifyRefreshToken(req.RefreshToken, session.RefreshTokenHash))
                 return Results.Unauthorized();
 
             // Revoke old session, issue new one

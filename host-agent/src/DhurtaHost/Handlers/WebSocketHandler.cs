@@ -353,6 +353,18 @@ public sealed class WebSocketHandler
             // Clipboard can be locked by another app; that must not end the session
             case ClientMessageType.ClipboardGet:
             {
+                if (_settings.AllowFiles && _settings.AllowInput)
+                {
+                    IReadOnlyList<string> copied = [];
+                    try { copied = (await _clipboard.GetFilesAsync()).Where(File.Exists).ToList(); }
+                    catch (Exception ex) { _log.LogWarning(ex, "Clipboard read failed"); }
+                    if (copied.Count > 0)
+                    {
+                        _files.Share(copied);
+                        await SendTextAsync(ws, ServerMessage.Error("FILES_COPIED", $"{copied.Count} file(s) ready to download."), ct);
+                        break;
+                    }
+                }
                 string? text = null;
                 try { text = await _clipboard.GetTextAsync(); }
                 catch (Exception ex) { _log.LogWarning(ex, "Clipboard read failed"); }
