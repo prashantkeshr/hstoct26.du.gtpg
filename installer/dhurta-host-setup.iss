@@ -69,3 +69,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
 Filename: "{app}\{#MyAppExeName}"; \
   Description: "Launch {#MyAppName} now"; \
   Flags: nowait postinstall skipifsilent
+; An update started from the app opens it again, as the normal user rather than as administrator
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;

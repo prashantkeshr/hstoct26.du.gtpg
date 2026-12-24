@@ -38,7 +38,7 @@ Browser  ──WebRTC P2P──▶  Windows PC
 - Clipboard text moves only on an explicit paste or Copy click, and is not logged
 - Rate-limited: 5 failed attempts → 15-min IP lockout
 - Typed WebSocket message protocol — no shell execution possible
-- CORS restricted to `hostdu.hle.co.in` + `localhost:5173`
+- CORS restricted to `host.dhurta.com` + `localhost:5173`
 - Session tokens stored in `sessionStorage` (cleared on tab close)
 
 See [`docs/security.md`](docs/security.md) for full details.

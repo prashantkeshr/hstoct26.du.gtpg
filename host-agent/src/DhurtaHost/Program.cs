@@ -107,6 +107,7 @@ public partial class Program
 
         builder.Services.AddSingleton<DatabaseService>();
         builder.Services.AddSingleton<SecurityService>();
+        builder.Services.AddSingleton<UpdateService>();
         builder.Services.AddSingleton<AuthService>();
         builder.Services.AddSingleton<DeviceService>();
         builder.Services.AddSingleton<ScreenCaptureService>();
@@ -148,7 +149,7 @@ public partial class Program
         app.UseCors(policy =>
         {
             var frontendOrigin = app.Configuration["FrontendOrigin"]
-                                 ?? "https://hostdu.hle.co.in";
+                                 ?? "https://host.dhurta.com";
             policy.WithOrigins(frontendOrigin, "http://localhost:5173")
                   .AllowAnyHeader()
                   .WithMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")

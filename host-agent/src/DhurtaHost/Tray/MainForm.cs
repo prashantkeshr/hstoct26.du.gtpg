@@ -12,14 +12,15 @@ public sealed record AgentStatus(
     bool NotifyOnConnect, bool RecordHistory, bool KeepAwake, int HistoryDays, int Quality,
     bool AllowAudio, bool AllowFiles, IReadOnlyList<SharedFile> Shared,
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
+    bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History);
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect }
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
 {
-    public const string WebAppUrl = "https://hostdu.hle.co.in/";
+    public const string WebAppUrl = "https://host.dhurta.com/";
     public static readonly int[] RetentionChoices = [7, 30, 90];
 
     private static readonly Color Back = Color.FromArgb(15, 15, 18);
@@ -73,6 +74,10 @@ public sealed class MainForm : Form
     public event Action? ChangePasswordRequested;
     public event Action? TwoFactorRequested;
     public event Action? ForgetDevicesRequested;
+    public event Action? UpdateRequested;
+
+    private readonly Label _updateState = Text("", 9.5f, Ink);
+    private readonly Button _update = ActionButton("Check for updates", Card);
 
     private readonly Label _twoFactorState = Text("", 9.5f, Ink);
     private readonly Label _trustedState = Text("", 9.5f, Ink);
@@ -251,7 +256,12 @@ public sealed class MainForm : Form
         var data = ActionButton("Open data folder", Card);
         data.Click += (_, _) => Launch(DatabaseService.DataDirectory);
 
+        _update.Click += (_, _) => UpdateRequested?.Invoke();
+
         page.Controls.AddRange([
+            Heading("Updates"), _updateState, _update,
+            Option(AgentOption.CheckUpdates, "Check for new versions once a day"),
+            Text("Asks GitHub for the latest release. Nothing is installed until you click.", 8.5f, Muted),
             Heading("Access"),
             Option(AgentOption.RemoteAccess, "Remote access over the internet"),
             Option(AgentOption.AllowInput, "Allow mouse and keyboard control (off = view only)"),
@@ -333,6 +343,8 @@ public sealed class MainForm : Form
         Set(AgentOption.AllowAudio, s.AllowAudio);
         Set(AgentOption.AllowFiles, s.AllowFiles);
         Set(AgentOption.AskBeforeConnect, s.AskBeforeConnect);
+        Set(AgentOption.CheckUpdates, s.CheckUpdates);
+        (_updateState.Text, _update.Text, _update.Enabled) = (s.UpdateStatus, s.UpdateAction, !s.UpdateBusy);
         _twoFactorState.Text = s.TwoFactor ? "On" : "Off";
         _twoFactorState.ForeColor = s.TwoFactor ? Good : Warn;
         _twoFactor.Text = s.TwoFactor ? "Turn off two-step sign-in" : "Turn on two-step sign-in…";

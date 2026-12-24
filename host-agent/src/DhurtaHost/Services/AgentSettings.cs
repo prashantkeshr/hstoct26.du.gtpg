@@ -18,6 +18,7 @@ public sealed class AgentSettings
     private volatile bool _allowAudio;
     private volatile bool _allowFiles;
     private volatile bool _askBeforeConnect = true;
+    private volatile bool _checkUpdates = true;
     private volatile int _historyDays = 30;
     private volatile int _quality = 1;
 
@@ -35,6 +36,7 @@ public sealed class AgentSettings
         _allowAudio = _db.GetConfig("allow_audio") == "1";
         _allowFiles = _db.GetConfig("allow_files") == "1";
         _askBeforeConnect = _db.GetConfig("ask_before_connect") != "0";
+        _checkUpdates = _db.GetConfig("check_updates") != "0";
         if (int.TryParse(_db.GetConfig("history_days"), out var days)) _historyDays = Math.Clamp(days, 1, 365);
         if (int.TryParse(_db.GetConfig("quality"), out var quality)) _quality = Math.Clamp(quality, 0, 2);
     }
@@ -91,6 +93,12 @@ public sealed class AgentSettings
     {
         get => _askBeforeConnect;
         set { _askBeforeConnect = value; Save("ask_before_connect", value); }
+    }
+
+    public bool CheckUpdates
+    {
+        get => _checkUpdates;
+        set { _checkUpdates = value; Save("check_updates", value); }
     }
 
     public int HistoryDays

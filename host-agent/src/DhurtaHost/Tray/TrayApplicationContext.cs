@@ -16,6 +16,11 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly FileTransferService _files;
     private readonly SecurityService _security;
     private readonly AuthService _auth;
+    private readonly UpdateService _updates;
+    private Release? _newer;
+    private string _updateStatus = $"You have version {UpdateService.Current}.";
+    private bool _updateBusy;
+    private DateTime _nextCheck = DateTime.UtcNow.AddSeconds(20);
     private readonly CancellationTokenSource _cts;
     private readonly MainForm _form = new();
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
@@ -39,6 +44,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _files = services.GetRequiredService<FileTransferService>();
         _security = services.GetRequiredService<SecurityService>();
         _auth = services.GetRequiredService<AuthService>();
+        _updates = services.GetRequiredService<UpdateService>();
         Application.AddMessageFilter(new RemoteInputBlocker());
 
         _tray = new NotifyIcon
@@ -107,6 +113,11 @@ public sealed class TrayApplicationContext : ApplicationContext
             Refresh();
         };
         _sessions.Approver = AskApproval;
+        _form.UpdateRequested += async () =>
+        {
+            if (_newer is null) await CheckForUpdate(asked: true);
+            else await InstallUpdate(_newer);
+        };
         _sessions.DeviceConnected += info => _form.BeginInvoke(() =>
         {
             if (_settings.NotifyOnConnect)
@@ -154,8 +165,62 @@ public sealed class TrayApplicationContext : ApplicationContext
         _form.Activate();
     }
 
+    private async Task CheckForUpdate(bool asked)
+    {
+        if (_updateBusy) return;
+        _nextCheck = DateTime.UtcNow.AddDays(1);
+        _updateBusy = true;
+        if (asked) _updateStatus = "Checking…";
+        try
+        {
+            var found = await _updates.FindNewerAsync(UpdateService.Current);
+            if (found is not null && found.Version != _newer?.Version)
+                _tray.ShowBalloonTip(5000, "Update available", $"Version {found.Version} is ready. Open Settings to install it.", ToolTipIcon.Info);
+            _newer = found;
+            _updateStatus = found is null
+                ? $"You have the latest version ({UpdateService.Current})."
+                : $"Version {found.Version} is available. You have {UpdateService.Current}.";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            if (asked) _updateStatus = "Could not check. Is the internet connection working?";
+        }
+        _updateBusy = false;
+    }
+
+    private async Task InstallUpdate(Release release)
+    {
+        if (!_form.Confirm($"Install version {release.Version} now? Connected devices are disconnected and you get a new link. Windows will ask for permission.")) return;
+        _updateBusy = true;
+        try
+        {
+            var (path, held) = await _updates.DownloadAsync(release,
+                Path.Combine(DatabaseService.DataDirectory, "updates"),
+                new Progress<int>(percent => _updateStatus = $"Downloading… {percent}%"));
+            using (held)
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path,
+                    "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /MERGETASKS=!startup,!desktopicon /RELAUNCH=1")
+                { UseShellExecute = true, Verb = "runas" });
+            }
+            ExitGracefully();
+            return;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            _updateStatus = "Not installed: Windows permission was not given.";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException
+            or InvalidDataException or UnauthorizedAccessException)
+        {
+            _updateStatus = "Not installed: " + ex.Message;
+        }
+        _updateBusy = false;
+    }
+
     private void Refresh()
     {
+        if (_settings.CheckUpdates && DateTime.UtcNow >= _nextCheck) _ = CheckForUpdate(asked: false);
         PowerKeeper.Set(_settings.RemoteAccess && _settings.KeepAwake);
 
         // Once an owner exists it stays, so stop querying the database
@@ -179,6 +244,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.NotifyOnConnect, _settings.RecordHistory, _settings.KeepAwake, _settings.HistoryDays, _settings.Quality,
             _settings.AllowAudio, _settings.AllowFiles, _files.Shared,
             _settings.AskBeforeConnect, _security.TwoFactorOn, _security.Trusted.Count,
+            _settings.CheckUpdates, _updateStatus,
+            _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy,
             _sessions.Connections, _accessLog.Recent()));
     }
 
@@ -203,6 +270,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             case AgentOption.KeepAwake: _settings.KeepAwake = value; break;
             case AgentOption.AllowAudio: _settings.AllowAudio = value; break;
             case AgentOption.AllowFiles: _settings.AllowFiles = value; break;
+            case AgentOption.CheckUpdates: _settings.CheckUpdates = value; break;
             case AgentOption.AskBeforeConnect:
                 _settings.AskBeforeConnect = value;
                 Record(value ? "Approval turned on" : "Approval turned off");
