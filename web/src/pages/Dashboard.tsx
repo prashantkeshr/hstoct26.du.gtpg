@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Layout from '../components/Layout'
+import Troubleshooting from '../components/Troubleshooting'
 import { getEndpoint, authFetch } from '../services/auth'
 import { useDeviceStore } from '../stores'
 import type { DeviceInfo } from '../types'
@@ -43,6 +44,11 @@ export default function Dashboard() {
       {error && (
         <div className="text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-4 py-3">
           {error}
+          <div className="flex gap-2 mt-3">
+            <button onClick={() => window.location.reload()} className="btn-secondary text-xs">Retry</button>
+            <button onClick={() => navigate('/auth')} className="btn-primary text-xs">Connect again</button>
+          </div>
+          <div className="mt-3"><Troubleshooting /></div>
         </div>
       )}
 

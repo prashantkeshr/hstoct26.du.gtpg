@@ -43,8 +43,8 @@ public sealed class RateLimiterService : IDisposable
 
             bucket.RequestCount++;
 
-            // Hard cap: 60 requests/minute per IP per action (adjustable)
-            return bucket.RequestCount <= 60;
+            // 60 requests/minute per IP per action; large files arrive as many chunks
+            return bucket.RequestCount <= (action == "files" ? 600 : 60);
         }
     }
 

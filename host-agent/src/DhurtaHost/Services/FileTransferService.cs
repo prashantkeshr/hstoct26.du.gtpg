@@ -1,0 +1,126 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+
+namespace DhurtaHost.Services;
+
+public sealed record SharedFile(string Id, string Name, long Size, string Path);
+public sealed record FileGrant(ClientInfo Client);
+
+/// <summary>
+/// Files move only for a device with a live connection (its grant key), only into one
+/// folder, and only out of the list picked in the desktop window.
+/// </summary>
+public sealed partial class FileTransferService
+{
+    public const long MaxFileBytes = 2L * 1024 * 1024 * 1024;
+    public const int MaxChunkBytes = 8 * 1024 * 1024;
+
+    private readonly ConcurrentDictionary<string, FileGrant> _grants = new();
+    private readonly ConcurrentDictionary<string, SharedFile> _shared = new();
+    private readonly ConcurrentDictionary<string, (string Key, string FileId, DateTime Until)> _tickets = new();
+
+    public string ReceiveFolder { get; } = Environment.GetEnvironmentVariable("DHURTA_DATA_DIR") is { } test
+        ? System.IO.Path.Combine(test, "received")
+        : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Dhurta");
+
+    // ── Grants: one per live connection ───────────────────────────────────
+    public string Grant(ClientInfo client)
+    {
+        var key = Random();
+        _grants[key] = new FileGrant(client);
+        return key;
+    }
+
+    public void Revoke(string key) => _grants.TryRemove(key, out _);
+
+    public FileGrant? Find(string? key) => key is not null && _grants.TryGetValue(key, out var g) ? g : null;
+
+    // ── PC → device ───────────────────────────────────────────────────────
+    public IReadOnlyList<SharedFile> Shared => _shared.Values.OrderBy(f => f.Name).ToList();
+
+    public void Share(IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || _shared.Values.Any(f => f.Path == info.FullName)) continue;
+            var file = new SharedFile(Random(), info.Name, info.Length, info.FullName);
+            _shared[file.Id] = file;
+        }
+    }
+
+    public void StopSharing() => _shared.Clear();
+
+    public string? Ticket(string key, string fileId)
+    {
+        if (!_shared.ContainsKey(fileId)) return null;
+        var ticket = Random();
+        _tickets[ticket] = (key, fileId, DateTime.UtcNow.AddMinutes(10));
+        return ticket;
+    }
+
+    // A ticket dies with its connection, with "Stop sharing" and after ten minutes
+    public (SharedFile File, FileGrant Grant)? Redeem(string ticket)
+    {
+        if (!_tickets.TryGetValue(ticket, out var t) || t.Until < DateTime.UtcNow) return null;
+        return Find(t.Key) is { } grant && _shared.TryGetValue(t.FileId, out var file) && System.IO.File.Exists(file.Path)
+            ? (file, grant) : null;
+    }
+
+    // ── Device → PC, in chunks because the tunnel limits request size ─────
+    /// <returns>The saved name once the last chunk has arrived, otherwise null.</returns>
+    public async Task<string?> WriteChunkAsync(
+        string uploadId, string name, long offset, long total, Stream body, CancellationToken ct)
+    {
+        if (!UploadId().IsMatch(uploadId) || total < 0 || total > MaxFileBytes || offset < 0 || offset > total)
+            throw new ArgumentException("Bad upload request");
+
+        Directory.CreateDirectory(ReceiveFolder);
+        var part = System.IO.Path.Combine(ReceiveFolder, $".{uploadId}.part");
+        await using (var file = new FileStream(part, offset == 0 ? FileMode.Create : FileMode.Open,
+                         FileAccess.Write, FileShare.None))
+        {
+            if (file.Length != offset) throw new IOException("Chunk out of order");
+            file.Position = offset;
+            var buffer = new byte[81920];
+            int read;
+            while ((read = await body.ReadAsync(buffer, ct)) > 0)
+            {
+                if (file.Position + read > total) throw new ArgumentException("More data than announced");
+                await file.WriteAsync(buffer.AsMemory(0, read), ct);
+            }
+            if (file.Length < total) return null;
+        }
+
+        var target = FreeName(SafeName(name));
+        System.IO.File.Move(part, target);
+        return System.IO.Path.GetFileName(target);
+    }
+
+    // The name comes from the other device: no folders, no characters or names Windows treats specially
+    public static string SafeName(string name)
+    {
+        var bare = name.Replace('\\', '/').Split('/')[^1];
+        var clean = string.Concat(bare.Select(c => System.IO.Path.GetInvalidFileNameChars().Contains(c) || char.IsControl(c) ? '_' : c))
+            .Trim().TrimEnd('.', ' ').TrimStart('.');
+        if (clean.Length == 0) clean = "file";
+        if (ReservedName().IsMatch(clean)) clean = "_" + clean;
+        if (clean.Length > 120) clean = clean[^120..];
+        return clean;
+    }
+
+    private string FreeName(string name)
+    {
+        var path = System.IO.Path.Combine(ReceiveFolder, name);
+        for (var n = 2; System.IO.File.Exists(path) || Directory.Exists(path); n++)
+            path = System.IO.Path.Combine(ReceiveFolder,
+                $"{System.IO.Path.GetFileNameWithoutExtension(name)} ({n}){System.IO.Path.GetExtension(name)}");
+        return path;
+    }
+
+    private static string Random() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+
+    [GeneratedRegex("^[a-f0-9]{32}$")] private static partial Regex UploadId();
+    [GeneratedRegex(@"^(CON|PRN|AUX|NUL|COM\d|LPT\d)(\..*)?$", RegexOptions.IgnoreCase)] private static partial Regex ReservedName();
+}

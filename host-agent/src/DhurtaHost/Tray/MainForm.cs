@@ -10,9 +10,10 @@ public sealed record AgentStatus(
     bool HasOwner, string DeviceName, string Version, string Screen,
     bool AllowInput, bool AllowClipboard, bool StartWithWindows,
     bool NotifyOnConnect, bool RecordHistory, bool KeepAwake, int HistoryDays, int Quality,
+    bool AllowAudio, bool AllowFiles, IReadOnlyList<SharedFile> Shared,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History);
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake }
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
@@ -50,6 +51,8 @@ public sealed class MainForm : Form
     private readonly Label _device = Text("", 9f, Muted);
     private readonly DataGridView _live = Grid(120, ("Device", 185), ("IP address", 120), ("Since", 60));
     private readonly DataGridView _history = Grid(250, ("Time", 110), ("Event", 100), ("Device", 170), ("IP address", 110));
+    private readonly DataGridView _shared = Grid(220, ("File", 330), ("Size", 90));
+    private string? _sharedShown;
     private readonly ComboBox _quality = Choice("Smooth (faster, less detail)", "Balanced", "Sharp (more detail, slower)");
     private readonly ComboBox _retention = Choice("7 days", "30 days", "90 days");
     private readonly Dictionary<AgentOption, CheckBox> _options = new();
@@ -63,6 +66,9 @@ public sealed class MainForm : Form
     public event Action<string>? DisconnectRequested;
     public event Action? SignOutAllRequested;
     public event Action? ClearHistoryRequested;
+    public event Action<string[]>? ShareRequested;
+    public event Action? StopSharingRequested;
+    public event Action? OpenReceivedRequested;
 
     public static Icon AppIcon(Size size)
     {
@@ -87,7 +93,7 @@ public sealed class MainForm : Form
 
         var tabs = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(17, 10, 0, 0), WrapContents = false };
         var host = new Panel { Dock = DockStyle.Fill };
-        foreach (var (name, page) in new[] { ("Connect", ConnectPage()), ("Devices", DevicesPage()), ("Settings", SettingsPage()) })
+        foreach (var (name, page) in new[] { ("Connect", ConnectPage()), ("Devices", DevicesPage()), ("Files", FilesPage()), ("Settings", SettingsPage()) })
         {
             var tab = new Button { Text = name, Width = 110, Height = 30, Margin = new Padding(3, 0, 3, 0) };
             Style(tab, Card);
@@ -167,6 +173,29 @@ public sealed class MainForm : Form
         return page;
     }
 
+    private Control FilesPage()
+    {
+        var page = Page();
+        var share = ActionButton("Share files…", Accent);
+        share.Click += (_, _) =>
+        {
+            using var dialog = new OpenFileDialog { Multiselect = true, Title = "Files the connected device may download" };
+            if (dialog.ShowDialog(this) == DialogResult.OK) ShareRequested?.Invoke(dialog.FileNames);
+        };
+        var stop = ActionButton("Stop sharing all", Card);
+        stop.Click += (_, _) => StopSharingRequested?.Invoke();
+        var open = ActionButton("Open received files", Card);
+        open.Click += (_, _) => OpenReceivedRequested?.Invoke();
+
+        page.Controls.AddRange([
+            Heading("File transfer"),
+            Option(AgentOption.AllowFiles, "Allow file transfer"),
+            Text("A connected device can send files to Downloads\\Dhurta and download only the files listed here.", 8.5f, Muted),
+            Heading("Shared with connected devices"), _shared, share, stop, open,
+        ]);
+        return page;
+    }
+
     private Control SettingsPage()
     {
         var page = Page();
@@ -183,6 +212,7 @@ public sealed class MainForm : Form
             Option(AgentOption.RemoteAccess, "Remote access over the internet"),
             Option(AgentOption.AllowInput, "Allow mouse and keyboard control (off = view only)"),
             Option(AgentOption.AllowClipboard, "Allow clipboard sharing"),
+            Option(AgentOption.AllowAudio, "Share PC sound (what you hear, not the microphone)"),
             Heading("Picture quality"), _quality,
             Heading("Privacy"),
             Option(AgentOption.NotifyOnConnect, "Notify me when a device connects"),
@@ -235,6 +265,10 @@ public sealed class MainForm : Form
         Set(AgentOption.NotifyOnConnect, s.NotifyOnConnect);
         Set(AgentOption.RecordHistory, s.RecordHistory);
         Set(AgentOption.KeepAwake, s.KeepAwake);
+        Set(AgentOption.AllowAudio, s.AllowAudio);
+        Set(AgentOption.AllowFiles, s.AllowFiles);
+        Fill(_shared, ref _sharedShown, s.Shared.Select(f =>
+            (Tag: f.Id, Cells: new object[] { f.Name, f.Size < 1024 * 1024 ? $"{f.Size / 1024.0:0} KB" : $"{f.Size / 1048576.0:0.0} MB" })));
         if (!_quality.DroppedDown) _quality.SelectedIndex = s.Quality;
         if (!_retention.DroppedDown) _retention.SelectedIndex = Math.Max(0, Array.IndexOf(RetentionChoices, s.HistoryDays));
         _applying = false;

@@ -23,7 +23,8 @@ public sealed class RateLimitMiddleware
         var path = ctx.Request.Path.Value ?? "";
 
         // Tighter limit for auth endpoints
-        var action = path.StartsWith("/api/auth") ? "auth" : "general";
+        var action = path.StartsWith("/api/auth") ? "auth"
+            : path.StartsWith("/api/files") ? "files" : "general";
 
         if (action == "auth" && _limiter.IsAuthLocked(ip))
         {

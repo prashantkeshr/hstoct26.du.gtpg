@@ -29,13 +29,16 @@ public sealed class WebSocketHandler
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (WebSocket Socket, string SessionId, LiveConnection Info)>
         _connected = new();
     private readonly AccessLog _accessLog;
+    private readonly AudioService _audio;
+    private readonly FileTransferService _files;
 
     public event Action<LiveConnection>? DeviceConnected;
 
     public WebSocketHandler(
         AuthService auth, DatabaseService db, RateLimiterService limiter,
         ScreenCaptureService capture, InputService input, WebRtcService webRtc,
-        ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, ILogger<WebSocketHandler> log)
+        ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, AudioService audio,
+        FileTransferService files, ILogger<WebSocketHandler> log)
     {
         _auth = auth;
         _db = db;
@@ -46,6 +49,8 @@ public sealed class WebSocketHandler
         _clipboard = clipboard;
         _settings = settings;
         _accessLog = accessLog;
+        _audio = audio;
+        _files = files;
         _log = log;
     }
 
@@ -70,6 +75,8 @@ public sealed class WebSocketHandler
         string? sessionId = null;
         var connectionId = Guid.NewGuid().ToString("N");
         WebRtcSession? session = null;
+        string? fileKey = null;
+        Action<byte[]>? listener = null;
 
         try
         {
@@ -123,7 +130,7 @@ public sealed class WebSocketHandler
             int w = _capture.ScreenWidth > 0 ? _capture.ScreenWidth : 1920;
             int h = _capture.ScreenHeight > 0 ? _capture.ScreenHeight : 1080;
 
-            await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h), ct);
+            await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h, fileKey = _files.Grant(client)), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h), ct);
 
             var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now);
@@ -138,6 +145,7 @@ public sealed class WebSocketHandler
 
             var outbox = new Outbox(msg.Binary ? MaxFramesInFlight : int.MaxValue);
             session.SignalingMessageReady += outbox.Signal;
+            listener = packet => { if (_settings.AllowAudio) outbox.Audio(packet); };
 
             string offerSdp = await session.InitAsync();
             await SendTextAsync(ws, ServerMessage.WebRtcOffer(offerSdp, _webRtc.IceServers), ct);
@@ -155,7 +163,7 @@ public sealed class WebSocketHandler
             using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
             var sendLoop = SendLoopAsync(ws, outbox, msg.Binary, loopCts.Token);
-            var recvLoop = ReceiveLoopAsync(ws, sessionId, session, outbox, loopCts.Token);
+            var recvLoop = ReceiveLoopAsync(ws, sessionId, session, outbox, listener, loopCts.Token);
 
             await Task.WhenAny(sendLoop, recvLoop);
             loopCts.Cancel();
@@ -175,6 +183,8 @@ public sealed class WebSocketHandler
         finally
         {
             session?.Dispose();
+            if (listener is not null) _audio.Unsubscribe(listener);
+            if (fileKey is not null) _files.Revoke(fileKey);
             if (_connected.TryRemove(connectionId, out _)) _accessLog.Add("Disconnected", client);
             if (ws.State != WebSocketState.Closed && ws.State != WebSocketState.Aborted)
             {
@@ -192,10 +202,18 @@ public sealed class WebSocketHandler
         private readonly System.Collections.Concurrent.ConcurrentQueue<string> _signals = new();
         private readonly SemaphoreSlim _wake = new(0);
         private byte[]? _frame;
+        private readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> _audio = new();
         private int _credits = credits;
 
         public void Signal(string message) { _signals.Enqueue(message); _wake.Release(); }
         public void Frame(byte[] jpeg) { Interlocked.Exchange(ref _frame, jpeg); _wake.Release(); }
+        public void Audio(byte[] packet)
+        {
+            _audio.Enqueue(packet);
+            while (_audio.Count > 12) _audio.TryDequeue(out _); // drop old sound on a slow link
+            _wake.Release();
+        }
+        public bool TryTakeAudio(out byte[] packet) => _audio.TryDequeue(out packet!);
         public void Ack() { Interlocked.Increment(ref _credits); _wake.Release(); }
 
         public Task WaitAsync(CancellationToken ct) => _wake.WaitAsync(ct);
@@ -221,6 +239,9 @@ public sealed class WebSocketHandler
                 while (outbox.TryTakeSignal(out var signal))
                     await SendTextAsync(ws, signal, ct);
 
+                while (outbox.TryTakeAudio(out var sound))
+                    await SendAsync(ws, sound, WebSocketMessageType.Binary, ct);
+
                 var jpeg = outbox.TakeFrame();
                 if (jpeg is null) continue;
 
@@ -236,7 +257,8 @@ public sealed class WebSocketHandler
     // ── Receive loop ──────────────────────────────────────────────────────────────
 
     private async Task ReceiveLoopAsync(
-        WebSocket ws, string sessionId, WebRtcSession? session, Outbox outbox, CancellationToken ct)
+        WebSocket ws, string sessionId, WebRtcSession? session, Outbox outbox,
+        Action<byte[]> listener, CancellationToken ct)
     {
         try
         {
@@ -249,6 +271,15 @@ public sealed class WebSocketHandler
                 if (clientMsg is null) continue;
 
                 if (clientMsg.Type == ClientMessageType.FrameAck) outbox.Ack();
+                else if (clientMsg.Type == ClientMessageType.Audio)
+                {
+                    // Down = start listening. Removing first avoids subscribing twice
+                    _audio.Unsubscribe(listener);
+                    if (clientMsg.Down && !(_settings.AllowAudio && _audio.Subscribe(listener)))
+                        await SendTextAsync(ws, ServerMessage.Error("AUDIO_OFF", _settings.AllowAudio
+                            ? "The PC has no sound device to capture."
+                            : "Turn on 'Share PC sound' in Dhurta Host on your PC."), ct);
+                }
                 else await RouteMessageAsync(ws, clientMsg, sessionId, session, ct);
             }
         }

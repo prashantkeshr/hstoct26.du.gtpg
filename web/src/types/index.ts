@@ -60,7 +60,7 @@ export type ClientMessageType =
   | 'KeyDown' | 'KeyUp'
   | 'ClipboardGet' | 'ClipboardSet'
   | 'WebRtcOffer' | 'WebRtcAnswer' | 'IceCandidate'
-  | 'Ping' | 'Disconnect' | 'TextInput' | 'FrameAck'
+  | 'Ping' | 'Disconnect' | 'TextInput' | 'FrameAck' | 'Audio'
 
 export interface ServerMessage {
   type: string
@@ -68,6 +68,8 @@ export interface ServerMessage {
   sessionId?: string
   textInput?: boolean
   drawsCursor?: boolean
+  audio?: boolean
+  fileKey?: string
   screenWidth?: number
   screenHeight?: number
   // AuthFail

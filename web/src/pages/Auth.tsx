@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { checkEndpoint, login, loginWithKey, setupOwner, getEndpoint, setEndpoint } from '../services/auth'
 import { useAuthStore } from '../stores'
 import QrScanner from '../components/QrScanner'
+import Troubleshooting from '../components/Troubleshooting'
 
 type Step = 'endpoint' | 'setup' | 'login' | 'key'
 
@@ -129,6 +130,7 @@ export default function Auth() {
           {error && (
             <div className="mb-4 text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2.5">
               {error}
+              <div className="mt-2"><Troubleshooting /></div>
             </div>
           )}
 

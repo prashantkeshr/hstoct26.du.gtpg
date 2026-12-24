@@ -14,7 +14,7 @@ public enum ClientMessageType
     ClipboardGet, ClipboardSet,
     WebRtcOffer, WebRtcAnswer, IceCandidate,
     Ping, Disconnect,
-    TextInput, FrameAck
+    TextInput, FrameAck, Audio
 }
 
 public sealed class ClientMessage
@@ -72,8 +72,8 @@ public static class ServerMessage
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public static string AuthOk(string sessionId, int w, int h) =>
-        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true });
+    public static string AuthOk(string sessionId, int w, int h, string fileKey) =>
+        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, fileKey });
 
     public static string AuthFail(string reason) =>
         Serialize(new { type = ServerMessageType.AuthFail, reason });

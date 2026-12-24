@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 interface Props {
   send: (msg: Record<string, unknown>) => void
-  /** False for a Dhurta Host older than 0.4, which cannot receive typed text */
+  /** False for a Dhurta Host older than 0.4: it gets key presses instead of text */
   canType: boolean
 }
 
@@ -28,6 +28,23 @@ const SHORTCUTS: [label: string, keys: string[]][] = [
 ]
 // The text box always holds some filler so that Backspace has something to delete
 const FILLER = '    '
+
+// US-layout keys for one character, or null if it has no key of its own
+const PLAIN = "`-=[]\\;',./ "
+const SHIFTED = '~_+{}|:"<>?'
+const PUNCTUATION = ['Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Comma', 'Period', 'Slash', 'Space']
+const DIGIT_SYMBOLS = ')!@#$%^&*('
+
+function keysFor(char: string): string[] | null {
+  if (/[a-z]/.test(char)) return [`Key${char.toUpperCase()}`]
+  if (/[A-Z]/.test(char)) return ['ShiftLeft', `Key${char}`]
+  if (/[0-9]/.test(char)) return [`Digit${char}`]
+  if (char === '\n') return ['Enter']
+  if (PLAIN.includes(char)) return [PUNCTUATION[PLAIN.indexOf(char)]]
+  if (SHIFTED.includes(char)) return ['ShiftLeft', PUNCTUATION[SHIFTED.indexOf(char)]]
+  if (DIGIT_SYMBOLS.includes(char)) return ['ShiftLeft', `Digit${DIGIT_SYMBOLS.indexOf(char)}`]
+  return null
+}
 
 const buttonClass = 'shrink-0 min-w-10 h-9 px-2.5 rounded-md text-xs font-medium border border-border'
 const keepFocus = (e: React.PointerEvent) => e.preventDefault()
@@ -64,12 +81,19 @@ export default function KeyboardBar({ send, canType }: Props) {
     const added = value.slice(same)
     for (let i = same; i < before.length; i++) press(['Backspace'])
     if (added) {
-      const letter = /^[a-z0-9]$/i.test(added)
-      if (held.length && letter) press([/\d/.test(added) ? `Digit${added}` : `Key${added.toUpperCase()}`])
-      else send({ type: 'TextInput', text: added })
+      const shortcut = held.length > 0 && added.length === 1 ? keysFor(added.toLowerCase()) : null
+      if (shortcut) press(shortcut)
+      else if (canType) send({ type: 'TextInput', text: added })
+      else Array.from(added).forEach((char) => { const keys = keysFor(char); if (keys) press(keys) })
     }
     sentRef.current = value
     if (value.length > 200 || value.length < 2) reset()
+  }
+
+  // Changes are read from the end of the box, so the cursor must stay there
+  const caretToEnd = () => {
+    const box = inputRef.current
+    if (box && box.selectionStart !== box.value.length) box.setSelectionRange(box.value.length, box.value.length)
   }
 
   const renderKey = ([label, name, code]: Key) => (
@@ -85,21 +109,22 @@ export default function KeyboardBar({ send, canType }: Props) {
         ref={inputRef}
         defaultValue={FILLER}
         onInput={handleInput}
-        onFocus={reset}
+        onFocus={() => { reset(); caretToEnd() }}
+        onSelect={caretToEnd}
+        onClick={caretToEnd}
+        onKeyUp={caretToEnd}
         onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); press(['Enter']); reset() } }}
-        disabled={!canType}
         rows={1}
         autoCapitalize="off"
         autoComplete="off"
         autoCorrect="off"
         spellCheck={false}
         aria-label="Type on the PC"
-        className="input resize-none text-transparent caret-blue-400"
-        placeholder=""
+        className="input resize-none whitespace-pre overflow-hidden"
       />
       <p className="text-[11px] text-zinc-500">
-        {canType ? 'Tap the box above to open your keyboard. What you type goes to the PC.'
-          : 'Update Dhurta Host on your PC to type from your phone keyboard. The keys below work now.'}
+        Tap the box above to open your keyboard. What you type goes to the PC.
+        {!canType && ' Update Dhurta Host on your PC for emoji and other languages.'}
       </p>
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {MODIFIERS.map(([label, , code]) => (

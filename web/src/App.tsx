@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { useEffect } from 'react'
 import { isAuthenticated, getEndpoint } from './services/auth'
 import { useAuthStore } from './stores'
@@ -9,6 +9,7 @@ import Workspace from './pages/Workspace'
 import Settings from './pages/Settings'
 import Help from './pages/Help'
 import ProtectedRoute from './components/ProtectedRoute'
+import { ErrorBoundary, ErrorScreen } from './components/ErrorScreen'
 
 export default function App() {
   const setAuthenticated = useAuthStore((s) => s.setAuthenticated)
@@ -23,6 +24,7 @@ export default function App() {
   const base = import.meta.env.VITE_BASE_PATH ?? '/'
 
   return (
+    <ErrorBoundary>
     <BrowserRouter basename={base}>
       <Routes>
         <Route path="/" element={<Landing />} />
@@ -33,8 +35,9 @@ export default function App() {
           <Route path="/workspace/:deviceId" element={<Workspace />} />
           <Route path="/settings" element={<Settings />} />
         </Route>
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<ErrorScreen title="Page not found" message="There is nothing at this address." />} />
       </Routes>
     </BrowserRouter>
+    </ErrorBoundary>
   )
 }

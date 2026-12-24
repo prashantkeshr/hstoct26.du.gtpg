@@ -5,6 +5,9 @@ import { getEndpoint, getAccessToken } from '../services/auth'
 import { useConnectionStore } from '../stores'
 import KeyboardBar from '../components/KeyboardBar'
 import Tips from '../components/Tips'
+import Troubleshooting from '../components/Troubleshooting'
+import FilesPanel from '../components/FilesPanel'
+import { createAudioPlayer, isAudioPacket } from '../services/audioPlayer'
 import { createRemotePointer, type View } from '../services/remotePointer'
 import type { ServerMessage } from '../types'
 import { ServerMessageType } from '../types'
@@ -32,6 +35,11 @@ export default function Workspace() {
   const heldKeysRef = useRef(new Map<string, string>())
   const framesRef = useRef(0)
   const pingSentRef = useRef(0)
+  const audioRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null)
+
+  const [sound, setSound] = useState(false)
+  const [filesOpen, setFilesOpen] = useState(false)
+  const [remote, setRemote] = useState({ audio: false, fileKey: '' })
 
   const [view, setViewState] = useState<View>(viewRef.current)
   const [keyboard, setKeyboard] = useState(false)
@@ -75,6 +83,10 @@ export default function Workspace() {
 
   // The PC sends the next frame only after this one is acknowledged, so delay cannot build up
   const handleBinaryFrame = useCallback((jpeg: ArrayBuffer) => {
+    if (isAudioPacket(jpeg)) {
+      audioRef.current?.play(jpeg)
+      return
+    }
     drawFrame(jpeg).finally(() => signalingRef.current?.send({ type: 'FrameAck' }))
   }, [drawFrame])
 
@@ -196,6 +208,9 @@ export default function Workspace() {
     switch (msg.type) {
       case ServerMessageType.AuthOk:
         setFeatures({ textInput: !!msg.textInput, drawsCursor: !!msg.drawsCursor })
+        setRemote({ audio: !!msg.audio, fileKey: msg.fileKey ?? '' })
+        // Keep listening after a reconnect
+        if (audioRef.current) signalingRef.current?.send({ type: 'Audio', down: true })
         setStateAndRef('auth')
         break
 
@@ -257,6 +272,13 @@ export default function Workspace() {
         break
 
       case ServerMessageType.Error:
+        if (msg.code === 'AUDIO_OFF') {
+          audioRef.current?.close()
+          audioRef.current = null
+          setSound(false)
+          showToast(msg.message ?? 'Sound is off on the PC.')
+          break
+        }
         setErrorMsg(msg.message ?? 'An error occurred.')
         break
     }
@@ -304,6 +326,8 @@ export default function Workspace() {
     return () => {
       window.removeEventListener('paste', onPaste)
       sc.disconnect()
+      audioRef.current?.close()
+      audioRef.current = null
       signalingRef.current = null
       pcRef.current?.close()
       pcRef.current = null
@@ -342,6 +366,26 @@ export default function Workspace() {
     orientation.lock?.('landscape').catch(() => {})
   }
 
+  const toggleSound = () => {
+    if (!remote.audio) {
+      showToast('Update Dhurta Host on your PC to hear its sound.')
+      return
+    }
+    if (audioRef.current) {
+      audioRef.current.close()
+      audioRef.current = null
+    } else {
+      audioRef.current = createAudioPlayer()
+    }
+    setSound(audioRef.current !== null)
+    send({ type: 'Audio', down: audioRef.current !== null })
+  }
+
+  const openFiles = () => {
+    if (remote.fileKey) setFilesOpen(true)
+    else showToast('Update Dhurta Host on your PC to transfer files.')
+  }
+
   const disconnect = () => {
     signalingRef.current?.disconnect()
     setStateAndRef('closed')
@@ -374,6 +418,7 @@ export default function Workspace() {
 
       {keyboard && state === 'streaming' && <KeyboardBar send={send} canType={features.textInput} />}
       {tips && <Tips onClose={() => setTips(false)} />}
+      {filesOpen && state === 'streaming' && <FilesPanel fileKey={remote.fileKey} onClose={() => setFilesOpen(false)} />}
 
       {/* Overlay */}
       {showOverlay && (
@@ -398,13 +443,17 @@ export default function Workspace() {
               <h2 className="text-white text-lg font-semibold mb-2">Connection failed</h2>
               <p className="text-zinc-400 text-sm mb-6 max-w-xs">{errorMsg}</p>
               <div className="flex gap-3 justify-center">
-                <button onClick={() => navigate('/dashboard')} className="btn-secondary text-sm">
-                  Back to devices
+                <button onClick={() => navigate('/')} className="btn-secondary text-sm">
+                  Home
+                </button>
+                <button onClick={() => navigate('/auth')} className="btn-secondary text-sm">
+                  Sign in again
                 </button>
                 <button onClick={() => window.location.reload()} className="btn-primary text-sm">
                   Retry
                 </button>
               </div>
+              <div className="mt-6 max-w-xs mx-auto max-h-[40vh] overflow-y-auto"><Troubleshooting /></div>
             </div>
           )}
           {state === 'closed' && (
@@ -437,6 +486,8 @@ export default function Workspace() {
                   {stats.ping ? `${stats.ping} ms` : 'Connected'} · {stats.fps} fps
                 </span>
                 <button type="button" className={toolButton} aria-pressed={keyboard} onClick={() => setKeyboard((k) => !k)}>Keyboard</button>
+                <button type="button" className={toolButton} aria-pressed={sound} onClick={toggleSound}>{sound ? 'Sound on' : 'Sound'}</button>
+                <button type="button" className={toolButton} onClick={openFiles}>Files</button>
                 <button type="button" className={toolButton} onClick={() => toggleFullscreen().catch(() => {})}>
                   {fullscreen ? 'Exit full screen' : 'Full screen'}
                 </button>

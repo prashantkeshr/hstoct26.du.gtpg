@@ -13,6 +13,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ScreenCaptureService _capture;
     private readonly WebSocketHandler _sessions;
     private readonly AccessLog _accessLog;
+    private readonly FileTransferService _files;
     private readonly CancellationTokenSource _cts;
     private readonly MainForm _form = new();
     private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
@@ -33,6 +34,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _capture = services.GetRequiredService<ScreenCaptureService>();
         _sessions = services.GetRequiredService<WebSocketHandler>();
         _accessLog = services.GetRequiredService<AccessLog>();
+        _files = services.GetRequiredService<FileTransferService>();
 
         _tray = new NotifyIcon
         {
@@ -61,6 +63,13 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
         _form.RetentionChanged += days => { _settings.HistoryDays = days; _accessLog.Prune(); Refresh(); };
         _form.DisconnectRequested += id => { _sessions.Disconnect(id); Refresh(); };
+        _form.ShareRequested += paths => { _files.Share(paths); Refresh(); };
+        _form.StopSharingRequested += () => { _files.StopSharing(); Refresh(); };
+        _form.OpenReceivedRequested += () =>
+        {
+            Directory.CreateDirectory(_files.ReceiveFolder);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_files.ReceiveFolder) { UseShellExecute = true });
+        };
         _form.ClearHistoryRequested += () => { _accessLog.Clear(); Refresh(); };
         _form.SignOutAllRequested += () =>
         {
@@ -116,6 +125,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _capture.ScreenWidth > 0 ? $"{_capture.ScreenWidth}×{_capture.ScreenHeight}" : "screen starting",
             _settings.AllowInput, _settings.AllowClipboard, _settings.StartWithWindows,
             _settings.NotifyOnConnect, _settings.RecordHistory, _settings.KeepAwake, _settings.HistoryDays, _settings.Quality,
+            _settings.AllowAudio, _settings.AllowFiles, _files.Shared,
             _sessions.Connections, _accessLog.Recent()));
     }
 
@@ -138,6 +148,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             case AgentOption.NotifyOnConnect: _settings.NotifyOnConnect = value; break;
             case AgentOption.RecordHistory: _settings.RecordHistory = value; break;
             case AgentOption.KeepAwake: _settings.KeepAwake = value; break;
+            case AgentOption.AllowAudio: _settings.AllowAudio = value; break;
+            case AgentOption.AllowFiles: _settings.AllowFiles = value; break;
         }
         Refresh();
     }

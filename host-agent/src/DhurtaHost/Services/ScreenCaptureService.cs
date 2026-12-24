@@ -106,7 +106,7 @@ public sealed class ScreenCaptureService : IDisposable
                 0, 0,
                 new Size(w, h),
                 CopyPixelOperation.SourceCopy);
-            DrawPointer(g);
+            DrawPointer(g, Math.Max(1.0, w / (double)_maxWidth));
 
             using var scaled = w > _maxWidth ? Downscale(bmp, _maxWidth) : null;
 
@@ -144,19 +144,28 @@ public sealed class ScreenCaptureService : IDisposable
     }
 
     // Screen copies do not include the mouse pointer, so draw it on top
-    private static void DrawPointer(Graphics g)
+    private static void DrawPointer(Graphics g, double zoom)
     {
         var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
-        if (!GetCursorInfo(ref info) || (info.Flags & 1) == 0) return;
+        // 1 = showing, 2 = hidden because a touchscreen was used last; draw it in both cases
+        if (!GetCursorInfo(ref info) || (info.Flags & 3) == 0 || info.Cursor == IntPtr.Zero) return;
         if (!GetIconInfo(info.Cursor, out var icon)) return;
 
-        var x = info.X - icon.HotspotX - SystemInformation.VirtualScreen.Left;
-        var y = info.Y - icon.HotspotY - SystemInformation.VirtualScreen.Top;
+        // Enlarged by the same amount the picture is shrunk, so it stays easy to see
+        var size = SystemInformation.CursorSize.Width;
+        if (icon.Mask != IntPtr.Zero)
+        {
+            using var mask = Image.FromHbitmap(icon.Mask);
+            size = mask.Width;
+        }
+        var scaled = (int)Math.Round(size * zoom);
+        var x = info.X - (int)Math.Round(icon.HotspotX * zoom) - SystemInformation.VirtualScreen.Left;
+        var y = info.Y - (int)Math.Round(icon.HotspotY * zoom) - SystemInformation.VirtualScreen.Top;
         if (icon.Mask != IntPtr.Zero) DeleteObject(icon.Mask);
         if (icon.Color != IntPtr.Zero) DeleteObject(icon.Color);
 
         var hdc = g.GetHdc();
-        try { DrawIconEx(hdc, x, y, info.Cursor, 0, 0, 0, IntPtr.Zero, 3); }
+        try { DrawIconEx(hdc, x, y, info.Cursor, scaled, scaled, 0, IntPtr.Zero, 3); }
         finally { g.ReleaseHdc(hdc); }
     }
 
