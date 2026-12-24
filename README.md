@@ -7,16 +7,14 @@ Browser-based Windows remote desktop. Self-hosted, zero infrastructure cost, no 
 ## How it works
 
 ```
-Browser  ──WebRTC P2P──▶  Windows PC
-   │                           │
-   └──── Cloudflare Tunnel ────┘
-          (sign-in, input, clipboard, fallback video)
+Browser  ──▶  Cloudflare Tunnel  ──▶  Windows PC
+        (screen, input, clipboard, chat and files are encrypted end to end)
 ```
 
 - **Host Agent** (C# .NET 8) runs on your Windows PC, captures the screen, injects input
 - **Kestrel** listens on `127.0.0.1:8765` only — never exposed directly to the internet  
-- **Cloudflare Tunnel** (`cloudflared`) creates an outbound tunnel for sign-in, input, clipboard and signaling  
-- **WebRTC P2P** carries the screen stream when a direct link works; otherwise frames go through the tunnel, where Cloudflare can technically read them  
+- **Cloudflare Tunnel** (`cloudflared`) creates an outbound tunnel that carries the whole session  
+- **End-to-end encryption** (AES-256-GCM) uses a key from the QR code or copied link; the sign-in itself is not covered  
 - **Web frontend** (React + Vite + TypeScript) is hosted on GitHub Pages
 
 ## Stack
@@ -27,8 +25,6 @@ Browser  ──WebRTC P2P──▶  Windows PC
 | Screen capture | Windows.Graphics.Capture API, DXGI fallback *(Phase 2)* |
 | Input injection | Win32 `SendInput` *(Phase 2)* |
 | Tunnel | Cloudflare Tunnel (free) |
-| STUN | `stun.l.google.com`, `stun.cloudflare.com` (free, no account) |
-| TURN relay | Self-hosted coturn *(Phase 2)* |
 | Frontend | React 19, Vite 6, TypeScript, Tailwind CSS, Zustand |
 | Auth | PBKDF2-SHA256, JWT HS256, access keys (base32) |
 | Storage | SQLite (WAL mode) |
@@ -51,9 +47,9 @@ See [`docs/security.md`](docs/security.md) for full details.
 |---|---|---|
 | 1 | Auth, signaling, access keys, tray | ✅ Complete |
 | 2 | Screen streaming (JPEG frames) | Implemented |
-| 3 | WebRTC P2P upgrade | Implemented |
+| 3 | Direct peer-to-peer link | Removed: it never connected |
 | 4 | Input forwarding | Implemented |
-| 5 | TURN relay + reconnect | Implemented |
+| 5 | Reconnect | Implemented |
 | 6 | Installer (Inno Setup) | Implemented |
 | 7 | Clipboard sync (text) | Implemented |
 

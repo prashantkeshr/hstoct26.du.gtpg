@@ -34,8 +34,11 @@ public sealed class InputService
     private readonly ScreenCaptureService _capture;
     private readonly ILogger<InputService> _log;
 
-    public InputService(ScreenCaptureService capture, ILogger<InputService> log)
+    private readonly DhurtaHost.Secure.SecureDesktop? _secure;
+
+    public InputService(ScreenCaptureService capture, ILogger<InputService> log, DhurtaHost.Secure.SecureDesktop? secure = null)
     {
+        _secure = secure;
         _capture = capture;
         _log = log;
     }
@@ -161,10 +164,12 @@ public sealed class InputService
 
     // ── P/Invoke ──────────────────────────────────────────────────────────────
 
-    private static void Send(INPUT input)
+    private void Send(INPUT input)
     {
         if (input.type == INPUT_MOUSE) input.mi.dwExtraInfo = RemoteTag;
         else input.ki.dwExtraInfo = RemoteTag;
+        // Where Windows would ignore us, the helper does it, if the owner turned that on
+        if (_secure is { Enabled: true } && (DhurtaHost.Secure.SecureDesktop.Blocked || _secure.ElevatedInFront()) && _secure.Send(input)) return;
         INPUT[] inputs = [input];
         NativeMethods.SendInput(1, inputs, Marshal.SizeOf<INPUT>());
     }

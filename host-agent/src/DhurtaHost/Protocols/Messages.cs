@@ -12,10 +12,10 @@ public enum ClientMessageType
     MouseMove, MouseButton, MouseScroll,
     KeyDown, KeyUp,
     ClipboardGet, ClipboardSet,
-    WebRtcOffer, WebRtcAnswer, IceCandidate,
     Ping, Disconnect,
     TextInput, FrameAck, Audio,
-    Chat, SelectScreen, Recording
+    Chat, SelectScreen, Recording, Mode,
+    Hello, Typing
 }
 
 public sealed class ClientMessage
@@ -41,6 +41,9 @@ public sealed class ClientMessage
     [JsonPropertyName("keyCode")] public int KeyCode { get; set; }
     [JsonPropertyName("modifiers")] public string[]? Modifiers { get; set; }
 
+    // Sent with Hello: this side's random number for the encryption keys
+    [JsonPropertyName("nonce")] public string? Nonce { get; set; }
+
     // Sent with Auth by viewers that take binary frames and acknowledge them
     [JsonPropertyName("binary")] public bool Binary { get; set; }
     // Sent with Auth by viewers that can play H.264
@@ -49,11 +52,6 @@ public sealed class ClientMessage
     // Clipboard and typed text
     [JsonPropertyName("text")] public string? Text { get; set; }
 
-    // WebRTC
-    [JsonPropertyName("sdp")] public string? Sdp { get; set; }
-    [JsonPropertyName("candidate")] public string? Candidate { get; set; }
-    [JsonPropertyName("sdpMid")] public string? SdpMid { get; set; }
-    [JsonPropertyName("sdpMLineIndex")] public int? SdpMLineIndex { get; set; }
 }
 
 // ── Outbound (agent → browser) ─────────────────────────────────────────────
@@ -64,11 +62,10 @@ public enum ServerMessageType
     AuthOk, AuthFail,
     ScreenInfo,
     Frame,                  // JPEG fallback (base64)
-    WebRtcOffer, WebRtcAnswer, IceCandidate,
     ClipboardText,
     Pong, Error,
     Waiting,                // the person at the PC has not answered yet
-    Chat
+    Chat, Hello, Typing
 }
 
 public static class ServerMessage
@@ -80,7 +77,7 @@ public static class ServerMessage
     };
 
     public static string AuthOk(string sessionId, int w, int h, string? fileKey, bool viewOnly, string? trust) =>
-        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, chat = true, fileKey, viewOnly, trust });
+        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, chat = true, modes = true, fileKey, viewOnly, trust });
 
     public static string Waiting() =>
         Serialize(new { type = ServerMessageType.Waiting });
@@ -94,6 +91,12 @@ public static class ServerMessage
     public static string Chat(string text) =>
         Serialize(new { type = ServerMessageType.Chat, text });
 
+    public static string Hello(string nonce) =>
+        Serialize(new { type = ServerMessageType.Hello, nonce });
+
+    public static string Typing() =>
+        Serialize(new { type = ServerMessageType.Typing });
+
     public static string Frame(string base64Jpeg) =>
         Serialize(new { type = ServerMessageType.Frame, data = base64Jpeg });
 
@@ -102,15 +105,6 @@ public static class ServerMessage
 
     public static string Error(string code, string message) =>
         Serialize(new { type = ServerMessageType.Error, code, message });
-
-    public static string WebRtcOffer(string sdp, IEnumerable<object>? iceServers = null) =>
-        Serialize(new { type = ServerMessageType.WebRtcOffer, sdp, iceServers });
-
-    public static string WebRtcAnswer(string sdp) =>
-        Serialize(new { type = ServerMessageType.WebRtcAnswer, sdp });
-
-    public static string IceCandidate(string candidate, string sdpMid, int sdpMLineIndex) =>
-        Serialize(new { type = ServerMessageType.IceCandidate, candidate, sdpMid, sdpMLineIndex });
 
     public static string ClipboardText(string text) =>
         Serialize(new { type = ServerMessageType.ClipboardText, text });

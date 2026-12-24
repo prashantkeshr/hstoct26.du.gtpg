@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Brand from '../components/Brand'
 import { checkEndpoint, login, loginWithKey, setupOwner, getEndpoint, setEndpoint } from '../services/auth'
+import { parseHostLink } from '../services/hostLink'
+import { rememberKey } from '../services/secure'
 import { useAuthStore } from '../stores'
 import PasswordInput from '../components/PasswordInput'
 import { remember, rememberedUser } from '../services/remember'
@@ -36,8 +38,12 @@ export default function Auth() {
   }, [])
 
   const handleEndpointCheck = async () => {
-    const url = endpointInput.trim()
+    // The whole copied link may be pasted here
+    const pasted = endpointInput.trim()
+    rememberKey(pasted)
+    const url = parseHostLink(pasted) ?? pasted
     if (!url) return
+    setEndpointInput(url)
     setLoading(true)
     setError('')
     try {
@@ -169,7 +175,7 @@ export default function Auth() {
                   autoFocus
                 />
                 <p className="mt-1.5 text-xs text-zinc-500">
-                  Shown in the Dhurta Host window on your PC.
+                  Paste the link from the Copy button in Dhurta Host, or scan its QR code. A typed address alone has no encryption key.
                 </p>
               </div>
               <button

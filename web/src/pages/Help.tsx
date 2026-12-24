@@ -80,8 +80,15 @@ $sc.Save()`}
           <div className="card space-y-3 text-sm text-zinc-400">
             <p>
               <strong className="text-zinc-200">What passes through Cloudflare.</strong>{' '}
-              Sign-in, keyboard, mouse and clipboard messages pass through Cloudflare Tunnel.
-              Screen frames go directly to your browser over WebRTC when possible, and through the tunnel when not. Cloudflare can technically read what goes through the tunnel.
+              The whole session goes through your Cloudflare Tunnel. Screen, keyboard, mouse, clipboard, chat and files are
+              encrypted end to end with a key from your QR code or copied link, which Cloudflare never receives.
+              Your sign-in itself (password or access key) is not covered, and Cloudflare can technically read it.
+            </p>
+            <p>
+              <strong className="text-zinc-200">Lock screen and admin prompts.</strong>{' '}
+              Off unless you turn it on at the PC, under Security in Dhurta Host. It adds a helper with full system rights,
+              so a connected device can unlock the PC and approve admin prompts. A harmful program already on the PC could
+              use it too, so leave it off if you don't need it.
             </p>
             <p>
               <strong className="text-zinc-200">Auth-first WebSocket.</strong>{' '}
@@ -121,13 +128,11 @@ $sc.Save()`}
             </Faq>
                         <Faq q="Can someone intercept my session via Cloudflare?">
               Cloudflare carries the connection, including keyboard, mouse and clipboard messages, and can technically read them.
-              Screen frames sent directly over WebRTC are encrypted end-to-end with DTLS.
-              Frames that fall back to the tunnel are not end-to-end encrypted.
+              The screen, mouse, keyboard, clipboard, chat and files are encrypted end to end with a key from your QR code or copied link, which Cloudflare never receives. Your sign-in itself (password or access key) is not covered and passes through the tunnel.
             </Faq>
             <Faq q="What happens if the tunnel goes down mid-session?">
               The browser's signaling WebSocket will disconnect. The WebSocket client retries with exponential
-              backoff (up to 8 attempts). If the WebRTC connection is already established, it may stay alive
-              through ICE keep-alives even without the signaling path.
+              backoff (up to 8 attempts).
             </Faq>
           </div>
         </div>

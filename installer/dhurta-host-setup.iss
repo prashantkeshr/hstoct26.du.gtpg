@@ -6,6 +6,8 @@
   #define MyAppVersion "0.1.0"
 #endif
 
+; Part of the icon file's name, taken from the artwork itself, so a new picture always gets a new name
+#define IconTag Copy(GetSHA1OfFile(SourcePath + "..\host-agent\src\DhurtaHost\Resources\icon.ico"), 1, 8)
 #define MyAppName      "Dhurta Host"
 #define MyAppPublisher "Dhurta"
 #define MyAppURL       "https://github.com/prashantkeshr/dhurta-host"
@@ -55,15 +57,14 @@ Name: "startup";     Description: "Start automatically when Windows starts"; Gro
 Source: "publish\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion; Excludes: "appsettings.json"
 
 ; The icon under its own file name: Windows keeps a saved picture per file, and a new name gets a fresh one.
-; Change the number whenever the artwork changes.
-Source: "..\host-agent\src\DhurtaHost\Resources\icon.ico"; DestDir: "{app}"; DestName: "dhurta-2.ico"; Flags: ignoreversion
+Source: "..\host-agent\src\DhurtaHost\Resources\icon.ico"; DestDir: "{app}"; DestName: "dhurta-{#IconTag}.ico"; Flags: ignoreversion
 
 ; Default config — always install fresh copy; user-modified values are in %AppData%
 Source: "publish\appsettings.json"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}";             Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "Dhurta.Host"; IconFilename: "{app}\dhurta-2.ico"
-Name: "{commondesktop}\{#MyAppName}";     Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "Dhurta.Host"; IconFilename: "{app}\dhurta-2.ico"; Check: DesktopIcon
+Name: "{group}\{#MyAppName}";             Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "Dhurta.Host"; IconFilename: "{app}\dhurta-{#IconTag}.ico"
+Name: "{commondesktop}\{#MyAppName}";     Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "Dhurta.Host"; IconFilename: "{app}\dhurta-{#IconTag}.ico"; Check: DesktopIcon
 Name: "{group}\Uninstall {#MyAppName}";   Filename: "{uninstallexe}"
 
 [Registry]
@@ -73,7 +74,13 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
   ValueData: """{app}\{#MyAppExeName}"" --tray"; \
   Flags: uninsdeletevalue; Tasks: startup
 
+[UninstallRun]
+; Removes the lock screen helper, if it was turned on
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--remove-service"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHelper"
+
 [Run]
+; Starts the lock screen helper again after an update
+Filename: "{sys}\sc.exe"; Parameters: "start DhurtaHostSecure"; Flags: runhidden; Check: HelperInstalled
 Filename: "{app}\{#MyAppExeName}"; \
   Description: "Launch {#MyAppName} now"; \
   Flags: nowait postinstall skipifsilent
@@ -86,6 +93,23 @@ Filename: "{win}\explorer.exe"; Parameters: """{app}\{#MyAppExeName}"""; Flags: 
 function DesktopIcon: Boolean;
 begin
   Result := WizardIsTaskSelected('desktopicon') or FileExists(ExpandConstant('{commondesktop}\{#MyAppName}.lnk'));
+end;
+
+function HelperInstalled: Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\DhurtaHostSecure');
+end;
+
+// The helper runs the program being replaced, so it is stopped first
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var Code: Integer;
+begin
+  Result := '';
+  if HelperInstalled then
+  begin
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop DhurtaHostSecure', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Sleep(3000);
+  end;
 end;
 
 function Relaunch: Boolean;

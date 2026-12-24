@@ -13,9 +13,9 @@ public sealed record AgentStatus(
     bool AllowAudio, bool AllowFiles, IReadOnlyList<SharedFile> Shared,
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
     bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode, bool SendVideo,
-    IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History);
+    IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl);
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo }
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
@@ -71,6 +71,12 @@ public sealed class MainForm : Form
     public event Action<string[]>? ShareRequested;
     public event Action<string>? ShareFolderRequested;
     public event Action<string>? ChatRequested;
+    public event Action? NewKeyRequested;
+    public event Action<bool>? SecureControlRequested;
+    private bool _secureOn;
+    private readonly Button _secure = ActionButton("Turn on lock screen control…", Card);
+    private readonly Label _secureState = Text("Off", 9.5f, Muted);
+    private string _fullLink = "";
     public event Action? StopSharingRequested;
     public event Action? OpenReceivedRequested;
     public event Action? ChangePasswordRequested;
@@ -257,11 +263,27 @@ public sealed class MainForm : Form
             if (Confirm("Forget every trusted device? Each will need your approval again.")) ForgetDevicesRequested?.Invoke();
         };
         _password.Click += (_, _) => ChangePasswordRequested?.Invoke();
+        _secure.Click += (_, _) =>
+        {
+            if (_secureOn || Confirm("Turn on lock screen and admin prompt control?\n\nIt installs a helper with full system rights. A harmful program already on this PC could use it to approve admin prompts by itself.\n\nWindows will ask you to allow the change."))
+                SecureControlRequested?.Invoke(!_secureOn);
+        };
+        var newKey = ActionButton("Make a new encryption key", Card);
+        newKey.Click += (_, _) =>
+        {
+            if (Confirm("Make a new key? Every device has to scan the QR code again.")) NewKeyRequested?.Invoke();
+        };
 
         page.Controls.AddRange([
             Heading("Who gets in"),
             Option(AgentOption.AskBeforeConnect, "Ask me before a device connects"),
             Text("Turn this off only if you must connect while nobody is at the PC and you have not trusted your device.", 8.5f, Muted),
+            Heading("Encryption"),
+            Option(AgentOption.RequireEncryption, "Only accept encrypted connections"),
+            Text("The QR code and Copy button carry a key that the tunnel never sees. Devices connect by scanning or by opening the copied link; keep both private.", 8.5f, Muted),
+            newKey,
+            Heading("Lock screen and admin prompts"), _secureState, _secure,
+            Text("Lets a connected device see and type on the lock screen and admin prompts. It adds a helper with full system rights, so a harmful program already on this PC could use it to approve admin prompts.", 8.5f, Muted),
             _trustedState, _forget,
             Heading("Two-step sign-in"), _twoFactorState, _twoFactor,
             Text("Adds a code from your phone to the password. Access keys are not asked for it, so guard them like passwords.", 8.5f, Muted),
@@ -342,7 +364,8 @@ public sealed class MainForm : Form
         _link.Text = url ?? "";
         _copy.Enabled = url is not null;
         _qr.Visible = _qrHint.Visible = url is not null;
-        if (url is not null && url != _qrFor) ShowQr(url);
+        _fullLink = url is null ? "" : $"{WebAppUrl}#host={Uri.EscapeDataString(url)}&key={s.LinkKey}";
+        if (url is not null && _fullLink != _qrFor) ShowQr(_fullLink);
 
         _account.Text = s.HasOwner ? "Account: created" : $"No account yet. Create it in the web app with setup code {s.SetupCode}";
         _account.ForeColor = s.HasOwner ? Ink : Warn;
@@ -372,6 +395,11 @@ public sealed class MainForm : Form
         Set(AgentOption.AskBeforeConnect, s.AskBeforeConnect);
         Set(AgentOption.CheckUpdates, s.CheckUpdates);
         Set(AgentOption.SendVideo, s.SendVideo);
+        Set(AgentOption.RequireEncryption, s.RequireEncryption);
+        _secureOn = s.SecureControl;
+        _secureState.Text = _secureOn ? "On" : "Off";
+        _secureState.ForeColor = _secureOn ? Good : Muted;
+        _secure.Text = _secureOn ? "Turn off and remove the helper" : "Turn on lock screen control…";
         (_updateState.Text, _update.Text, _update.Enabled) = (s.UpdateStatus, s.UpdateAction, !s.UpdateBusy);
         _twoFactorState.Text = s.TwoFactor ? "On" : "Off";
         _twoFactorState.ForeColor = s.TwoFactor ? Good : Warn;
@@ -388,10 +416,11 @@ public sealed class MainForm : Form
 
     public void CopyLink()
     {
-        if (_link.Text.Length == 0) return;
+        if (_fullLink.Length == 0) return;
         try
         {
-            Clipboard.SetText(_link.Text);
+            // The whole link, so the device that opens it gets the encryption key too
+            Clipboard.SetText(_fullLink);
             _copy.Text = "Copied";
             var timer = new System.Windows.Forms.Timer { Interval = 1500 };
             timer.Tick += (_, _) => { _copy.Text = "Copy"; timer.Dispose(); };
@@ -404,16 +433,15 @@ public sealed class MainForm : Form
     }
 
     // The link travels in the #fragment, which browsers never send to the web server
-    private void ShowQr(string url)
+    private void ShowQr(string link)
     {
         using var generator = new QRCodeGenerator();
-        using var data = generator.CreateQrCode(
-            $"{WebAppUrl}#host={Uri.EscapeDataString(url)}", QRCodeGenerator.ECCLevel.M);
+        using var data = generator.CreateQrCode(link, QRCodeGenerator.ECCLevel.M);
         using var stream = new MemoryStream(new PngByteQRCode(data).GetGraphic(8));
         using var image = Image.FromStream(stream);
         _qr.Image?.Dispose();
         _qr.Image = new Bitmap(image);
-        _qrFor = url;
+        _qrFor = link;
     }
 
     private static void Fill(DataGridView grid, ref string? shown, IEnumerable<(string Tag, object[] Cells)> rows)

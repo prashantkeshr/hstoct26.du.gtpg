@@ -1,6 +1,26 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import { copyFileSync } from 'node:fs'
+import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+
+// Each icon's address carries a fingerprint of the picture, so browsers fetch it again when it changes
+const ICONS = /\/(favicon[\w-]*\.(?:ico|png)|apple-touch-icon\.png|manifest\.webmanifest|brand\/[\w-]+\.png)(?=")/g
+const fingerprint = (folder: string, file: string): string => {
+  const content = file === 'manifest.webmanifest'
+    ? stamp(readFileSync(`${folder}/${file}`, 'utf8'), folder)
+    : readFileSync(`${folder}/${file}`)
+  return createHash('sha256').update(content).digest('hex').slice(0, 8)
+}
+const stamp = (text: string, folder: string): string => text.replace(ICONS, (address, file) =>
+  `${address}?v=${fingerprint(folder, file)}`)
+
+const iconVersions = {
+  name: 'icon-versions',
+  apply: 'build' as const,
+  transformIndexHtml: (html: string) => stamp(html, 'public'),
+  // The manifest is stamped first: its own address then changes whenever an icon inside it does
+  writeBundle: () => writeFileSync('dist/manifest.webmanifest', stamp(readFileSync('dist/manifest.webmanifest', 'utf8'), 'public')),
+}
 
 // GitHub Pages serves 404.html for addresses like /auth, so make it a copy of the app
 const appFallback = {
@@ -32,7 +52,7 @@ const securityPolicy = {
 }
 
 export default defineConfig({
-  plugins: [react(), securityPolicy, appFallback],
+  plugins: [react(), securityPolicy, iconVersions, appFallback],
   base: process.env.VITE_BASE_PATH ?? '/',
   build: {
     outDir: 'dist',

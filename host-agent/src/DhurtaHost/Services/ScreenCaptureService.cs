@@ -50,9 +50,35 @@ public sealed class ScreenCaptureService : IDisposable
         ForceNextFrame();
     }
 
-    public ScreenCaptureService(ILogger<ScreenCaptureService> log)
+    private readonly DhurtaHost.Secure.SecureDesktop? _secure;
+
+    public ScreenCaptureService(ILogger<ScreenCaptureService> log, DhurtaHost.Secure.SecureDesktop? secure = null)
     {
         _log = log;
+        _secure = secure;
+    }
+
+    // The lock screen and admin prompts cannot be copied by a normal program
+    private Bitmap Take(Rectangle area)
+    {
+        var blocked = DhurtaHost.Secure.SecureDesktop.Blocked;
+        if (blocked && _secure?.Capture(area) is { } seen) return seen;
+
+        var bmp = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        if (!blocked)
+        {
+            g.CopyFromScreen(area.Left, area.Top, 0, 0, area.Size, CopyPixelOperation.SourceCopy);
+            DrawPointer(g, Math.Max(1.0, area.Width / (double)_maxWidth), area.Location);
+            return bmp;
+        }
+        // Say why there is nothing to see, instead of leaving an old picture
+        g.Clear(Color.FromArgb(15, 15, 18));
+        using var font = new Font("Segoe UI", area.Height / 34f, GraphicsUnit.Pixel);
+        using var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString("The PC is locked or showing an admin prompt.\nTo control it from here, turn on lock screen control\nin Dhurta Host → Security.",
+            font, Brushes.White, new RectangleF(0, 0, area.Width, area.Height), centre);
+        return bmp;
     }
 
     public void Configure(int fps = 15, int jpegQuality = 70, int maxWidth = 1600)
@@ -116,15 +142,7 @@ public sealed class ScreenCaptureService : IDisposable
             var area = Area;
             var (w, h) = (area.Width, area.Height);
 
-            using var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-            using var g = Graphics.FromImage(bmp);
-            g.CopyFromScreen(
-                area.Left,
-                area.Top,
-                0, 0,
-                new Size(w, h),
-                CopyPixelOperation.SourceCopy);
-            DrawPointer(g, Math.Max(1.0, w / (double)_maxWidth), area.Location);
+            using var bmp = Take(area);
 
             using var scaled = w > _maxWidth ? Downscale(bmp, _maxWidth) : null;
 
@@ -165,7 +183,7 @@ public sealed class ScreenCaptureService : IDisposable
     }
 
     // Screen copies do not include the mouse pointer, so draw it on top
-    private static void DrawPointer(Graphics g, double zoom, Point origin)
+    internal static void DrawPointer(Graphics g, double zoom, Point origin)
     {
         var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
         // 1 = showing, 2 = hidden because a touchscreen was used last; draw it in both cases

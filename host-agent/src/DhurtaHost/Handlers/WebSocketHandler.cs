@@ -15,13 +15,14 @@ public sealed class WebSocketHandler
 
     // A WebSocket allows one send at a time; frames, pongs and clipboard replies share it
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WebSocket, SemaphoreSlim> SendLocks = new();
+    // Encrypted connections: everything sent or received on the socket goes through this
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<WebSocket, SecureChannel> Channels = new();
 
     private readonly AuthService _auth;
     private readonly DatabaseService _db;
     private readonly RateLimiterService _limiter;
     private readonly ScreenCaptureService _capture;
     private readonly InputService _input;
-    private readonly WebRtcService _webRtc;
     private readonly ClipboardService _clipboard;
     private readonly AgentSettings _settings;
     private readonly ILogger<WebSocketHandler> _log;
@@ -33,14 +34,35 @@ public sealed class WebSocketHandler
     private readonly FileTransferService _files;
 
     private readonly SecurityService _security;
+    private readonly EncryptionKey _key;
     private readonly SemaphoreSlim _asking = new(1, 1);
     private int _waiting;
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Outbox> _outboxes = new();
 
+    // Changes the video bitrate of one connection
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<WebSocket, Action<int>> _videos = new();
+    private WebSocket? _modeOwner;
+
+    // The screen is captured once for everyone, so the latest choice applies to all viewers
+    private void ApplyMode(WebSocket? chooser, string? mode)
+    {
+        var profile = _settings.Profile(mode);
+        _modeOwner = mode is "sharp" or "smooth" or "saver" ? chooser : null;
+        _capture.Restart(profile.Fps, profile.Jpeg, profile.MaxWidth);
+        foreach (var change in _videos.Values) change(profile.Bitrate);
+        _capture.ForceNextFrame();
+    }
+
     public event Action<LiveConnection>? DeviceConnected;
     public event Action<LiveConnection, string>? ChatReceived;
     public event Action<LiveConnection>? RecordingStarted;
+    public event Action<LiveConnection>? TypingReceived;
+
+    public void SendTyping(string connectionId)
+    {
+        if (_outboxes.TryGetValue(connectionId, out var outbox)) outbox.Signal(ServerMessage.Typing());
+    }
 
     public void SendChat(string connectionId, string text)
     {
@@ -52,17 +74,17 @@ public sealed class WebSocketHandler
 
     public WebSocketHandler(
         AuthService auth, DatabaseService db, RateLimiterService limiter,
-        ScreenCaptureService capture, InputService input, WebRtcService webRtc,
+        ScreenCaptureService capture, InputService input,
         ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, AudioService audio,
-        FileTransferService files, SecurityService security, ILogger<WebSocketHandler> log)
+        FileTransferService files, SecurityService security, EncryptionKey key, ILogger<WebSocketHandler> log)
     {
+        _key = key;
         _security = security;
         _auth = auth;
         _db = db;
         _limiter = limiter;
         _capture = capture;
         _input = input;
-        _webRtc = webRtc;
         _clipboard = clipboard;
         _settings = settings;
         _accessLog = accessLog;
@@ -136,7 +158,6 @@ public sealed class WebSocketHandler
     {
         string? sessionId = null;
         var connectionId = Guid.NewGuid().ToString("N");
-        WebRtcSession? session = null;
         string? fileKey = null;
         Action<byte[]>? listener = null;
         Action<System.Drawing.Bitmap>? onPicture = null;
@@ -156,6 +177,30 @@ public sealed class WebSocketHandler
             }
 
             var msg = ParseMessage(firstMsg);
+            SecureChannel? channel = null;
+            if (msg?.Type == ClientMessageType.Hello)
+            {
+                if (Nonce(msg.Nonce) is not { } theirs) return;
+                var mine = System.Security.Cryptography.RandomNumberGenerator.GetBytes(16);
+                await SendTextAsync(ws, ServerMessage.Hello(Convert.ToBase64String(mine)), ct);
+                channel = new SecureChannel(_key.Value, theirs, mine);
+                Channels.Add(ws, channel);
+                if (await ReceiveTextAsync(ws, authCts.Token) is not { } sealedAuth)
+                {
+                    // Not readable with our key. Say so in the clear, as the other side cannot read anything else
+                    Channels.Remove(ws);
+                    await SendTextAsync(ws, ServerMessage.AuthFail("This device has an old encryption key. Scan the QR code on your PC again."), ct);
+                    await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Wrong key", ct);
+                    return;
+                }
+                msg = ParseMessage(sealedAuth);
+            }
+            else if (_settings.RequireEncryption)
+            {
+                await SendTextAsync(ws, ServerMessage.AuthFail("This PC only accepts encrypted connections. Scan the QR code on the PC, or open the full link from its Copy button."), ct);
+                await ws.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Encryption required", ct);
+                return;
+            }
             if (msg is null || msg.Type != ClientMessageType.Auth || string.IsNullOrEmpty(msg.Token))
             {
                 await SendTextAsync(ws, ServerMessage.AuthFail("Expected auth message"), ct);
@@ -215,7 +260,7 @@ public sealed class WebSocketHandler
             int h = _capture.ScreenHeight > 0 ? _capture.ScreenHeight : 1080;
 
             await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h,
-                fileKey = viewOnly ? null : _files.Grant(client), viewOnly, newTrust), ct);
+                fileKey = viewOnly ? null : _files.Grant(client, channel?.FileKey), viewOnly, newTrust), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h, ScreenCaptureService.ScreenCount, _capture.SelectedScreen), ct);
 
             var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now, client.Details);
@@ -225,24 +270,14 @@ public sealed class WebSocketHandler
             _capture.ForceNextFrame();
             _log.LogInformation("WebSocket session authenticated: {SessionId}", sessionId);
 
-            // ── Step 4: create WebRTC session and send offer ───────────────
-            session = await _webRtc.CreateSessionAsync(sessionId);
-
+            // ── Step 4: frame routing ─────────────────────────────────────
             var outbox = new Outbox(msg.Binary ? MaxFramesInFlight : int.MaxValue);
-            session.SignalingMessageReady += outbox.Signal;
             _outboxes[connectionId] = outbox;
             listener = packet => { if (_settings.AllowAudio) outbox.Audio(packet); };
 
-            string offerSdp = await session.InitAsync();
-            await SendTextAsync(ws, ServerMessage.WebRtcOffer(offerSdp, _webRtc.IceServers), ct);
 
-            // ── Step 5: frame routing ─────────────────────────────────────
-            // DataChannel when it is open, otherwise the WebSocket. Only the newest
-            // unsent frame is kept, so a slow link shows fewer frames instead of old ones.
-            void OnFrame(byte[] jpeg)
-            {
-                if (!session.SendFrame(jpeg)) outbox.Frame(jpeg);
-            }
+            // Only the newest unsent picture is kept, so a slow link shows fewer pictures instead of old ones
+            void OnFrame(byte[] jpeg) => outbox.Frame(jpeg);
             if (video)
             {
                 // Encoded only when the viewer is ready for it: a video picture cannot be thrown away later
@@ -256,6 +291,7 @@ public sealed class WebSocketHandler
                     }
                     catch (Exception ex)
                     {
+                        _videos.TryRemove(ws, out _);
                         _log.LogWarning(ex, "Video encoding failed; sending pictures instead");
                         _capture.RawFrame -= onPicture;
                         _capture.FrameReady += OnFrame;
@@ -263,14 +299,20 @@ public sealed class WebSocketHandler
                     }
                 };
                 _capture.RawFrame += onPicture;
+                _videos[ws] = bitrate =>
+                {
+                    var old = encoder;
+                    encoder = new H264Encoder(bitrate);
+                    old.Dispose();
+                };
             }
             else _capture.FrameReady += OnFrame;
 
-            // ── Step 6: run send + receive loops concurrently ─────────────
+            // ── Step 5: run send + receive loops concurrently ─────────────
             using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
             var sendLoop = SendLoopAsync(ws, outbox, msg.Binary, loopCts.Token);
-            var recvLoop = ReceiveLoopAsync(ws, sessionId, session, outbox, listener, viewOnly, loopCts.Token);
+            var recvLoop = ReceiveLoopAsync(ws, sessionId, outbox, listener, viewOnly, loopCts.Token);
 
             await Task.WhenAny(sendLoop, recvLoop);
             loopCts.Cancel();
@@ -290,10 +332,12 @@ public sealed class WebSocketHandler
         }
         finally
         {
-            session?.Dispose();
             if (onPicture is not null) _capture.RawFrame -= onPicture;
             encoder?.Dispose();
             _outboxes.TryRemove(connectionId, out _);
+            _videos.TryRemove(ws, out _);
+            // A mode belongs to the viewer who chose it
+            if (_modeOwner == ws) ApplyMode(null, null);
             if (listener is not null) _audio.Unsubscribe(listener);
             if (fileKey is not null) _files.Revoke(fileKey);
             if (_connected.TryRemove(connectionId, out var gone))
@@ -379,7 +423,7 @@ public sealed class WebSocketHandler
     // ── Receive loop ──────────────────────────────────────────────────────────────
 
     private async Task ReceiveLoopAsync(
-        WebSocket ws, string sessionId, WebRtcSession? session, Outbox outbox,
+        WebSocket ws, string sessionId, Outbox outbox,
         Action<byte[]> listener, bool viewOnly, CancellationToken ct)
     {
         try
@@ -402,12 +446,14 @@ public sealed class WebSocketHandler
                             ? "The PC has no sound device to capture."
                             : "Turn on 'Share PC sound' in Dhurta Host on your PC."), ct);
                 }
-                else if (clientMsg.Type is ClientMessageType.Chat or ClientMessageType.Recording)
+                else if (clientMsg.Type is ClientMessageType.Chat or ClientMessageType.Recording or ClientMessageType.Typing)
                 {
                     if (_connected.Values.FirstOrDefault(c => c.Socket == ws).Info is not { } who) continue;
                     if (clientMsg.Type == ClientMessageType.Recording) RecordingStarted?.Invoke(who);
+                    else if (clientMsg.Type == ClientMessageType.Typing) TypingReceived?.Invoke(who);
                     else if (clientMsg.Text?.Trim() is { Length: > 0 and <= 2000 } words) ChatReceived?.Invoke(who, words);
                 }
+                else if (clientMsg.Type == ClientMessageType.Mode) ApplyMode(ws, clientMsg.Text);
                 else if (clientMsg.Type == ClientMessageType.SelectScreen)
                 {
                     if (viewOnly) continue;
@@ -416,7 +462,7 @@ public sealed class WebSocketHandler
                         ScreenCaptureService.ScreenCount, _capture.SelectedScreen);
                     foreach (var other in _outboxes.Values) other.Signal(shown);
                 }
-                else await RouteMessageAsync(ws, clientMsg, sessionId, session, viewOnly, ct);
+                else await RouteMessageAsync(ws, clientMsg, viewOnly, ct);
             }
         }
         catch (OperationCanceledException) { }
@@ -426,8 +472,7 @@ public sealed class WebSocketHandler
     // ── Message routing ───────────────────────────────────────────────────────────
 
     private async Task RouteMessageAsync(
-        WebSocket ws, ClientMessage msg, string sessionId,
-        WebRtcSession? session, bool viewOnly, CancellationToken ct)
+        WebSocket ws, ClientMessage msg, bool viewOnly, CancellationToken ct)
     {
         // Chosen on the PC for this connection: watch only
         if (viewOnly && msg.Type is ClientMessageType.MouseMove or ClientMessageType.MouseButton
@@ -451,20 +496,6 @@ public sealed class WebSocketHandler
 
             case ClientMessageType.Disconnect:
                 await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Client disconnect", ct);
-                break;
-
-            // ── WebRTC signaling ───────────────────────────────────────────
-            case ClientMessageType.WebRtcAnswer:
-                if (session is not null && msg.Sdp is not null)
-                {
-                    session.SetAnswer(msg.Sdp);
-                    _log.LogDebug("WebRTC answer applied for {SessionId}", sessionId);
-                }
-                break;
-
-            case ClientMessageType.IceCandidate:
-                if (session is not null && msg.Candidate is not null)
-                    session.AddIceCandidate(msg.Candidate, msg.SdpMid, msg.SdpMLineIndex);
                 break;
 
             // ── Input events ───────────────────────────────────────────────
@@ -535,17 +566,19 @@ public sealed class WebSocketHandler
     {
         var buffer = new byte[MaxMessageBytes];
         var ms = new MemoryStream();
+        var encrypted = Channels.TryGetValue(ws, out var channel);
 
         while (true)
         {
             var result = await ws.ReceiveAsync(buffer, ct);
             if (result.MessageType == WebSocketMessageType.Close) return null;
-            if (result.MessageType != WebSocketMessageType.Text) return null;
+            // Once encrypted, anything sent in the clear ends the connection
+            if (result.MessageType != (encrypted ? WebSocketMessageType.Binary : WebSocketMessageType.Text)) return null;
 
             ms.Write(buffer, 0, result.Count);
             if (ms.Length > MaxMessageBytes) return null;
             if (result.EndOfMessage)
-                return Encoding.UTF8.GetString(ms.ToArray());
+                return encrypted ? channel!.Open(ms.ToArray()) : Encoding.UTF8.GetString(ms.ToArray());
         }
     }
 
@@ -558,9 +591,19 @@ public sealed class WebSocketHandler
         await gate.WaitAsync(ct);
         try
         {
-            if (ws.State == WebSocketState.Open) await ws.SendAsync(bytes, type, true, ct);
+            if (ws.State != WebSocketState.Open) return;
+            // Sealed while holding the gate, so the counter matches the order on the wire
+            if (Channels.TryGetValue(ws, out var channel))
+                (bytes, type) = (channel.Seal(type == WebSocketMessageType.Binary, bytes), WebSocketMessageType.Binary);
+            await ws.SendAsync(bytes, type, true, ct);
         }
         finally { gate.Release(); }
+    }
+
+    private static byte[]? Nonce(string? text)
+    {
+        var bytes = new byte[16];
+        return text is not null && Convert.TryFromBase64String(text, bytes, out var n) && n == 16 ? bytes : null;
     }
 
     private static ClientMessage? ParseMessage(string text)

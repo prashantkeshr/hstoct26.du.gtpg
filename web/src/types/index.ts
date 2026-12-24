@@ -46,10 +46,9 @@ export const ServerMessageType = {
   AuthFail: 'AuthFail',
   ScreenInfo: 'ScreenInfo',
   Frame: 'Frame',
-  WebRtcOffer: 'WebRtcOffer',
-  WebRtcAnswer: 'WebRtcAnswer',
-  IceCandidate: 'IceCandidate',
   Chat: 'Chat',
+  Hello: 'Hello',
+  Typing: 'Typing',
   ClipboardText: 'ClipboardText',
   Pong: 'Pong',
   Error: 'Error',
@@ -61,7 +60,6 @@ export type ClientMessageType =
   | 'MouseMove' | 'MouseButton' | 'MouseScroll'
   | 'KeyDown' | 'KeyUp'
   | 'ClipboardGet' | 'ClipboardSet'
-  | 'WebRtcOffer' | 'WebRtcAnswer' | 'IceCandidate'
   | 'Ping' | 'Disconnect' | 'TextInput' | 'FrameAck' | 'Audio'
 
 export interface ServerMessage {
@@ -79,6 +77,7 @@ export interface ServerMessage {
   screens?: number
   screen?: number
   chat?: boolean
+  modes?: boolean
   // AuthFail
   reason?: string
   // Error
@@ -86,13 +85,6 @@ export interface ServerMessage {
   message?: string
   // Frame
   data?: string
-  // IceCandidate
-  candidate?: string
-  sdpMid?: string
-  sdpMLineIndex?: number
-  // WebRtcOffer/Answer
-  sdp?: string
-  iceServers?: Array<{ urls: string; username?: string; credential?: string }>
   // ClipboardText
   text?: string
   // ScreenInfo

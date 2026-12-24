@@ -1,4 +1,5 @@
 using DhurtaHost.Handlers;
+using DhurtaHost.Secure;
 using DhurtaHost.Services;
 
 namespace DhurtaHost.Tray;
@@ -17,6 +18,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly SecurityService _security;
     private readonly AuthService _auth;
     private readonly UpdateService _updates;
+    private readonly ScreenRecorder _recorder;
+    private readonly EncryptionKey _key;
+    private readonly SecureDesktop _secureDesktop;
     private Release? _newer;
     private readonly Dictionary<string, ChatWindow> _chats = new();
     private string _updateStatus = $"You have version {UpdateService.Current}.";
@@ -46,6 +50,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         _security = services.GetRequiredService<SecurityService>();
         _auth = services.GetRequiredService<AuthService>();
         _updates = services.GetRequiredService<UpdateService>();
+        _recorder = services.GetRequiredService<ScreenRecorder>();
+        _key = services.GetRequiredService<EncryptionKey>();
+        _secureDesktop = services.GetRequiredService<SecureDesktop>();
         Application.AddMessageFilter(new RemoteInputBlocker());
 
         NameForNotifications();
@@ -90,7 +97,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             if (_sessions.Connections.FirstOrDefault(c => c.Id == id) is { } who) OpenChat(who);
         };
-        _sessions.ChatReceived += (who, text) => _form.BeginInvoke(() => OpenChat(who).Add(who.Device, text));
+        _sessions.ChatReceived += (who, text) => _form.BeginInvoke(() => OpenChat(who).Received(text));
+        _sessions.TypingReceived += who => _form.BeginInvoke(() =>
+        {
+            if (_chats.TryGetValue(who.Id, out var open) && !open.IsDisposed) open.ShowTyping();
+        });
         _sessions.RecordingStarted += who => _form.BeginInvoke(() =>
         {
             _accessLog.Add("Recording started", new ClientInfo(who.Ip, who.Device));
@@ -110,6 +121,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             _sessions.DisconnectAll();
             Refresh();
         };
+        _form.NewKeyRequested += () => { _key.Renew(); _sessions.DisconnectAll(); Record("New encryption key"); Refresh(); };
+        _form.SecureControlRequested += async on => await SetSecureControl(on);
         _form.ForgetDevicesRequested += () => { _security.ForgetAll(); Record("Trusted devices forgotten"); Refresh(); };
         _form.TwoFactorRequested += () =>
         {
@@ -156,17 +169,76 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (!startHidden) ShowWindow();
     }
 
+    // Installing or removing the helper needs administrator rights, so Windows asks first
+    private async Task SetSecureControl(bool on)
+    {
+        try
+        {
+            using var elevated = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!,
+                on ? "--install-service" : "--remove-service") { UseShellExecute = true, Verb = "runas" })!;
+            await elevated.WaitForExitAsync();
+            if (on && elevated.ExitCode != 0)
+            {
+                _tray.ShowBalloonTip(6000, "Lock screen control was not turned on", elevated.ExitCode == 2
+                    ? "It works only when Dhurta Host is installed in Program Files." : "Windows did not allow the change.", ToolTipIcon.None);
+                return;
+            }
+            _settings.SecureControl = _secureDesktop.Enabled = on;
+            Record(on ? "Lock screen control turned on" : "Lock screen control turned off");
+        }
+        catch (System.ComponentModel.Win32Exception) { /* the Windows question was declined */ }
+        Refresh();
+    }
+
     private void Record(string what) => _accessLog.Add(what, new ClientInfo("", "This PC"));
 
     private ChatWindow OpenChat(LiveConnection who)
     {
         if (!_chats.TryGetValue(who.Id, out var window) || window.IsDisposed)
         {
-            window = new ChatWindow(who.Device, text => _sessions.SendChat(who.Id, text));
-            _chats[who.Id] = window;
+            ChatWindow? made = null;
+            made = new ChatWindow(who.Device, new ChatActions(
+                text => _sessions.SendChat(who.Id, text),
+                () => _sessions.SendTyping(who.Id),
+                paths => ShareFromChat(who.Id, made!, paths),
+                _recorder,
+                sound => StartRecording(sound, who.Id, made!),
+                () => StopRecording(who.Id, made!)));
+            window = _chats[who.Id] = made;
         }
         window.Show();
         return window;
+    }
+
+    private void ShareFromChat(string connectionId, ChatWindow window, string[] paths)
+    {
+        if (!_settings.AllowFiles)
+        {
+            window.Note("Turn on 'Allow file transfer' on the Files page first.");
+            return;
+        }
+        _files.Share(paths);
+        var names = string.Join(", ", paths.Select(Path.GetFileName));
+        _sessions.SendChat(connectionId, $"I shared {names}. Open Files to download it.");
+        window.Note($"Shared {names}");
+        Refresh();
+    }
+
+    // The device is told, since its owner may be shown in the recording
+    private void StartRecording(bool sound, string connectionId, ChatWindow window)
+    {
+        if (_recorder.Start(sound) is { } problem) { window.Note(problem); return; }
+        var how = sound ? "with PC sound" : "without sound";
+        window.Note($"Recording started {how}");
+        _sessions.SendChat(connectionId, $"The PC started recording its screen {how}.");
+        Record("PC recording started");
+    }
+
+    private void StopRecording(string connectionId, ChatWindow window)
+    {
+        var file = _recorder.Stop();
+        window.Note(file is null ? "Nothing was recorded" : $"Saved {Path.GetFileName(file)} in Videos\\Dhurta");
+        _sessions.SendChat(connectionId, "The PC stopped recording.");
     }
 
     // Called from a connection's thread; the question itself belongs on the window thread
@@ -197,7 +269,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         const string id = "Dhurta.Host";
         try
         {
-            var picture = Path.Combine(DatabaseService.DataDirectory, "notification.png");
+            // Named after the artwork, so changed artwork is a new file that Windows has not saved
+            using var source = typeof(Tray.MainForm).Assembly.GetManifestResourceStream("DhurtaHost.icon.ico")!;
+            var tag = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(source))[..8];
+            var picture = Path.Combine(DatabaseService.DataDirectory, $"notification-{tag}.png");
             Directory.CreateDirectory(DatabaseService.DataDirectory);
             using (var icon = Tray.MainForm.AppIcon(new Size(256, 256)))
             using (var bitmap = icon.ToBitmap())
@@ -304,7 +379,11 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.AskBeforeConnect, _security.TwoFactorOn, _security.Trusted.Count,
             _settings.CheckUpdates, _updateStatus,
             _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode, _settings.SendVideo,
-            _sessions.Connections, _accessLog.Recent()));
+            _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed));
+
+        var live = _sessions.Connections.Select(c => c.Id).ToHashSet();
+        foreach (var (id, chat) in _chats)
+            if (!chat.IsDisposed) chat.Connected = live.Contains(id);
     }
 
     private void OnOptionChanged(AgentOption option, bool value)
@@ -329,6 +408,11 @@ public sealed class TrayApplicationContext : ApplicationContext
             case AgentOption.AllowAudio: _settings.AllowAudio = value; break;
             case AgentOption.AllowFiles: _settings.AllowFiles = value; break;
             case AgentOption.SendVideo: _settings.SendVideo = value; break;
+            case AgentOption.RequireEncryption:
+                _settings.RequireEncryption = value;
+                Record(value ? "Encrypted connections required" : "Unencrypted connections allowed");
+                if (value) _sessions.DisconnectAll();
+                break;
             case AgentOption.CheckUpdates: _settings.CheckUpdates = value; break;
             case AgentOption.AskBeforeConnect:
                 _settings.AskBeforeConnect = value;
@@ -351,6 +435,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void ExitGracefully()
     {
         _exiting = true;
+        // An unfinished video file cannot be played
+        _recorder.Stop();
         _refresh.Stop();
         PowerKeeper.Set(false);
         _tray.Visible = false;

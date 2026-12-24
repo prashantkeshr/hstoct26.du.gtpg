@@ -63,7 +63,7 @@ export default function FilesPanel({ fileKey, currentKey, onClose, onPasteFiles 
                 <span className="flex-1 truncate text-zinc-200">{file.name}</span>
                 <span className="text-zinc-500">{size(file.size)}</span>
                 <button type="button" className="btn-secondary !py-1 !px-2 text-xs"
-                  onClick={() => downloadFile(fileKey, file).catch(fail)}>Download</button>
+                  onClick={() => downloadFile(fileKey, file, setStatus).catch(fail)}>Download</button>
               </li>
             ))}
           </ul>

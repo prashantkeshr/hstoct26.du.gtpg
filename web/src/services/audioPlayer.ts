@@ -9,7 +9,17 @@ export function createAudioPlayer() {
   // Must be created from a tap, or the browser keeps it silent
   const context = new AudioContext()
   context.resume().catch(() => {})
+  const speaker = context.createGain()
+  speaker.connect(context.destination)
+  let tape: MediaStreamAudioDestinationNode | null = null
+  let voice: MediaStream | null = null
   let next = 0
+
+  const release = () => {
+    voice?.getTracks().forEach((t) => t.stop())
+    voice = null
+    tape = null
+  }
 
   return {
     play(data: ArrayBuffer) {
@@ -23,10 +33,29 @@ export function createAudioPlayer() {
       if (next - now > MAX_DELAY) return // fallen behind: skip to stay in step with the picture
       const source = context.createBufferSource()
       source.buffer = buffer
-      source.connect(context.destination)
+      source.connect(speaker)
+      if (tape) source.connect(tape)
       source.start(next)
       next += buffer.duration
     },
-    close: () => { context.close().catch(() => {}) },
+    /** Off keeps receiving, for a recording, without playing it aloud. */
+    setAudible: (audible: boolean) => { speaker.gain.value = audible ? 1 : 0 },
+    /** The sound track for a recording; `microphone` is mixed in but never played back. */
+    record(microphone?: MediaStream): MediaStreamTrack[] {
+      release()
+      tape = context.createMediaStreamDestination()
+      // A silent source keeps the track running while the PC is quiet
+      const quiet = context.createConstantSource()
+      quiet.offset.value = 0
+      quiet.connect(tape)
+      quiet.start()
+      if (microphone) {
+        voice = microphone
+        context.createMediaStreamSource(microphone).connect(tape)
+      }
+      return tape.stream.getAudioTracks()
+    },
+    release,
+    close: () => { release(); context.close().catch(() => {}) },
   }
 }

@@ -2,6 +2,7 @@ using System.Net;
 using DhurtaHost.Api;
 using DhurtaHost.Handlers;
 using DhurtaHost.Middleware;
+using DhurtaHost.Secure;
 using DhurtaHost.Services;
 using DhurtaHost.Tray;
 
@@ -13,6 +14,16 @@ public partial class Program
     static void Main(string[] args)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        // The parts with higher rights run before anything of the normal app is loaded
+        switch (args.FirstOrDefault())
+        {
+            case "--service": SecureService.Run(); return;
+            case "--helper":
+                new SecureHelper(SecureHelper.PipeName, Environment.ProcessPath!, asSystem: true).Run(CancellationToken.None);
+                return;
+            case "--install-service": Environment.ExitCode = SecureService.Install(); return;
+            case "--remove-service": Environment.ExitCode = SecureService.Remove(); return;
+        }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -57,6 +68,8 @@ public partial class Program
             var capture = host.Services.GetRequiredService<ScreenCaptureService>();
             var (fps, jpegQuality, maxWidth) = settings.CaptureProfile;
             capture.Configure(fps, jpegQuality, maxWidth);
+            var secure = host.Services.GetRequiredService<SecureDesktop>();
+            secure.Enabled = settings.SecureControl;
             capture.Start();
             host.Services.GetRequiredService<AccessLog>().Prune();
 
@@ -107,18 +120,20 @@ public partial class Program
 
         builder.Services.AddSingleton<DatabaseService>();
         builder.Services.AddSingleton<SecurityService>();
+        builder.Services.AddSingleton<EncryptionKey>();
         builder.Services.AddSingleton<UpdateService>();
         builder.Services.AddSingleton<AuthService>();
         builder.Services.AddSingleton<DeviceService>();
         builder.Services.AddSingleton<ScreenCaptureService>();
         builder.Services.AddSingleton<InputService>();
+        builder.Services.AddSingleton(_ => new SecureDesktop());
         builder.Services.AddSingleton<TunnelService>();
         builder.Services.AddSingleton<RateLimiterService>();
-        builder.Services.AddSingleton<WebRtcService>();
         builder.Services.AddSingleton<ClipboardService>();
         builder.Services.AddSingleton<AgentSettings>();
         builder.Services.AddSingleton<AccessLog>();
         builder.Services.AddSingleton<AudioService>();
+        builder.Services.AddSingleton<ScreenRecorder>();
         builder.Services.AddSingleton<FileTransferService>();
         builder.Services.AddSingleton<DropTargetService>();
         builder.Services.AddSingleton<WebSocketHandler>();

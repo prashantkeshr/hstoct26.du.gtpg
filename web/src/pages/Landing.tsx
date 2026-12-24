@@ -56,7 +56,7 @@ export default function Landing() {
             },
             {
               title: 'Encrypted in transit',
-              desc: 'Screen data goes directly over WebRTC when it can, and through your Cloudflare Tunnel when it cannot.',
+              desc: 'Screen, input, chat and files are encrypted end to end with a key only your PC and your device hold.',
             },
             {
               title: 'Zero infrastructure cost',

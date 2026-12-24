@@ -10,11 +10,11 @@
     <RootNamespace>DhurtaHost</RootNamespace>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
-    <Version>0.13.0</Version>
+    <Version>0.14.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- SIPSorcery uses System.Threading.Timer internally; disabling trim avoids IL analysis errors -->
     <PublishTrimmed>false</PublishTrimmed>
-    <!-- SIPSorcery has a known advisory; no patched version available — suppress audit noise -->
+    <!-- The lock screen helper trusts this program: nothing may be hooked into it at start -->
+    <StartupHookSupport>false</StartupHookSupport>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
 
@@ -27,8 +27,6 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.0" />
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.1.0" />
     <PackageReference Include="Microsoft.IdentityModel.Tokens" Version="8.1.0" />
-    <!-- 6.5.1 was never published; 8.0.0 is what NuGet resolves. API is compatible. -->
-    <PackageReference Include="SIPSorcery" Version="8.0.0" />
     <PackageReference Include="QRCoder" Version="1.6.0" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="Vortice.MediaFoundation" Version="3.9.0" />

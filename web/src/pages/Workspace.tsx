@@ -11,16 +11,22 @@ import { createAudioPlayer, isAudioPacket } from '../services/audioPlayer'
 import { placeFiles, uploadItems } from '../services/files'
 import { fromDrop, fromFiles, type Item } from '../services/folders'
 import ChatPanel, { type ChatLine } from '../components/ChatPanel'
-import { startRecording } from '../services/recorder'
+import { saveScreenshot, startRecording, type Recording } from '../services/recorder'
 import { createVideoPlayer, isVideoPacket } from '../services/videoPlayer'
 import { createRemotePointer, type View } from '../services/remotePointer'
 import type { ServerMessage } from '../types'
 import { ServerMessageType } from '../types'
 
 type ConnectionState = 'connecting' | 'auth' | 'waiting' | 'streaming' | 'reconnecting' | 'error' | 'closed'
-type IceServer = { urls: string; username?: string; credential?: string }
 // Stays under the agent's 64 KB WebSocket message limit
 const MAX_CLIPBOARD_MESSAGE_BYTES = 60_000
+// Picture modes, chosen on this device
+const MODES = [
+  { id: 'auto', label: 'PC setting', about: 'the quality chosen on the PC' },
+  { id: 'sharp', label: 'Sharp', about: 'best for reading text' },
+  { id: 'smooth', label: 'Smooth', about: 'best for movement' },
+  { id: 'saver', label: 'Data saver', about: 'uses the least data' },
+]
 // A small ring for the local pointer when the PC draws the real one into the picture
 const DOT_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Ccircle cx='5' cy='5' r='3' fill='%23ec4899' stroke='white'/%3E%3C/svg%3E") 5 5, default`
 
@@ -31,7 +37,6 @@ export default function Workspace() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const signalingRef = useRef<SignalingClient | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
-  const pcRef = useRef<RTCPeerConnection | null>(null)
   const stateRef = useRef<ConnectionState>('connecting')
   const pasteKeyRef = useRef(false)
   const [state, setState] = useState<ConnectionState>('connecting')
@@ -45,11 +50,18 @@ export default function Workspace() {
   const sendFilesRef = useRef<(items: Item[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => void>(() => {})
 
   const [sound, setSound] = useState(false)
+  const [modes, setModes] = useState(false)
+  const [mode, setMode] = useState(() => MODES.find((m) => m.id === localStorage.getItem('dh_mode')) ?? MODES[0])
   const [screens, setScreens] = useState({ count: 1, shown: -1 })
-  const [chat, setChat] = useState({ available: false, open: false, unread: false })
+  const [chat, setChat] = useState({ available: false, open: false, unread: 0 })
+  const [typing, setTyping] = useState(false)
+  const typingTimer = useRef(0)
   const [chatLines, setChatLines] = useState<ChatLine[]>([])
-  const [recording, setRecording] = useState(false)
-  const stopRecordingRef = useRef<(() => void) | null>(null)
+  const [recording, setRecording] = useState<{ paused: boolean; seconds: number } | null>(null)
+  const [recordMenu, setRecordMenu] = useState(false)
+  const recordingRef = useRef<Recording | null>(null)
+  // Sound is being received only for the recording
+  const soundForRecordingRef = useRef(false)
   const [viewOnly, setViewOnly] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
   const [remote, setRemote] = useState({ audio: false, fileKey: '' })
@@ -176,8 +188,6 @@ export default function Workspace() {
   const handleStateChange = useCallback(
     (wsState: 'connecting' | 'connected' | 'disconnected' | 'error') => {
       if (wsState === 'connecting') {
-        // Close any stale WebRTC connection from a previous session/reconnect
-        if (pcRef.current) { pcRef.current.close(); pcRef.current = null }
         videoRef.current?.close()
         videoRef.current = null
         setStateAndRef((prev) => prev === 'reconnecting' ? 'reconnecting' : 'connecting')
@@ -199,47 +209,6 @@ export default function Workspace() {
     [setStatus, setStateAndRef]
   )
 
-  // Set up a WebRTC peer connection from the host's SDP offer.
-  // iceServers: forwarded from the server's offer (includes STUN + optional TURN).
-  // Frames arrive as raw JPEG bytes over the DataChannel; WebSocket base64 is the fallback
-  // while ICE is negotiating.
-  const initWebRtc = useCallback(async (offerSdp: string, iceServers?: IceServer[]) => {
-    const servers = iceServers && iceServers.length > 0 ? iceServers : [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun.cloudflare.com:3478' },
-    ]
-    const pc = new RTCPeerConnection({ iceServers: servers })
-    pcRef.current = pc
-
-    // Receive raw JPEG frames over the "screen" DataChannel
-    pc.ondatachannel = (event) => {
-      const dc = event.channel
-      dc.binaryType = 'arraybuffer'
-      dc.onmessage = (e) => {
-        if (e.data instanceof ArrayBuffer) drawFrame(e.data)
-      }
-    }
-
-    // Forward our ICE candidates to the host over the WebSocket signaling channel
-    pc.onicecandidate = (event) => {
-      if (!event.candidate) return
-      signalingRef.current?.send({
-        type: 'IceCandidate',
-        candidate: event.candidate.candidate,
-        sdpMid: event.candidate.sdpMid ?? undefined,
-        sdpMLineIndex: event.candidate.sdpMLineIndex ?? undefined,
-      })
-    }
-
-    await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp })
-    const answer = await pc.createAnswer()
-    await pc.setLocalDescription(answer)
-
-    if (answer.sdp) {
-      signalingRef.current?.send({ type: 'WebRtcAnswer', sdp: answer.sdp })
-    }
-  }, [drawFrame])
-
   const handleMessage = useCallback((msg: ServerMessage) => {
     switch (msg.type) {
       case ServerMessageType.AuthOk:
@@ -250,6 +219,9 @@ export default function Workspace() {
         if (audioRef.current) signalingRef.current?.send({ type: 'Audio', down: true })
         setViewOnly(!!msg.viewOnly)
         setChat((c) => ({ ...c, available: !!msg.chat }))
+        setModes(!!msg.modes)
+        // The chosen mode survives reconnecting
+        if (msg.modes && localStorage.getItem('dh_mode')) signalingRef.current?.send({ type: 'Mode', text: localStorage.getItem('dh_mode') })
         setStateAndRef('auth')
         break
 
@@ -290,21 +262,6 @@ export default function Workspace() {
         }
         break
 
-      // WebRTC signaling — iceServers from the offer override the defaults
-      case ServerMessageType.WebRtcOffer:
-        if (msg.sdp) initWebRtc(msg.sdp, msg.iceServers).catch(console.error)
-        break
-
-      case ServerMessageType.IceCandidate:
-        if (pcRef.current && msg.candidate) {
-          pcRef.current.addIceCandidate({
-            candidate: msg.candidate,
-            sdpMid: msg.sdpMid ?? undefined,
-            sdpMLineIndex: msg.sdpMLineIndex ?? undefined,
-          }).catch(() => {})
-        }
-        break
-
       case ServerMessageType.ClipboardText:
         if (msg.text) {
           navigator.clipboard.writeText(msg.text).catch(() => {})
@@ -315,10 +272,17 @@ export default function Workspace() {
       case ServerMessageType.Chat: {
         const text = msg.text
         if (!text) break
-        setChatLines((lines) => [...lines.slice(-199), { mine: false, text }])
-        setChat((c) => ({ ...c, unread: !c.open }))
+        setTyping(false)
+        setChatLines((lines) => [...lines.slice(-199), { mine: false, text, at: Date.now() }])
+        setChat((c) => ({ ...c, unread: c.open ? 0 : c.unread + 1 }))
         break
       }
+
+      case ServerMessageType.Typing:
+        setTyping(true)
+        window.clearTimeout(typingTimer.current)
+        typingTimer.current = window.setTimeout(() => setTyping(false), 3000)
+        break
 
       case ServerMessageType.AuthFail:
         setStateAndRef('error')
@@ -329,6 +293,7 @@ export default function Workspace() {
         if (msg.code === 'AUDIO_OFF') {
           audioRef.current?.close()
           audioRef.current = null
+          soundForRecordingRef.current = false
           setSound(false)
           showToast(msg.message ?? 'Sound is off on the PC.')
           break
@@ -341,7 +306,7 @@ export default function Workspace() {
         setErrorMsg(msg.message ?? 'An error occurred.')
         break
     }
-  }, [setScreenDimensions, initWebRtc, showToast, setStateAndRef, drawFrame])
+  }, [setScreenDimensions, showToast, setStateAndRef, drawFrame])
 
   useEffect(() => {
     const ep = getEndpoint()
@@ -391,15 +356,14 @@ export default function Workspace() {
     return () => {
       window.removeEventListener('paste', onPaste)
       sc.disconnect()
-      stopRecordingRef.current?.()
-      stopRecordingRef.current = null
+      recordingRef.current?.stop()
+      recordingRef.current = null
+      window.clearTimeout(typingTimer.current)
       audioRef.current?.close()
       audioRef.current = null
       videoRef.current?.close()
       videoRef.current = null
       signalingRef.current = null
-      pcRef.current?.close()
-      pcRef.current = null
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     }
   }, [navigate, deviceId, handleMessage, handleStateChange, handleBinaryFrame, setStatus, showToast])
@@ -440,6 +404,14 @@ export default function Workspace() {
       showToast('Update Dhurta Host on your PC to hear its sound.')
       return
     }
+    // A recording with sound keeps receiving; the button then only mutes the speaker
+    if (recordingRef.current && audioRef.current) {
+      const on = !sound
+      audioRef.current.setAudible(on)
+      soundForRecordingRef.current = !on
+      setSound(on)
+      return
+    }
     if (audioRef.current) {
       audioRef.current.close()
       audioRef.current = null
@@ -455,30 +427,86 @@ export default function Workspace() {
     else showToast('Update Dhurta Host on your PC to transfer files.')
   }
 
+  const nextMode = () => {
+    const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length]
+    setMode(next)
+    localStorage.setItem('dh_mode', next.id)
+    send({ type: 'Mode', text: next.id })
+    showToast(`${next.label}: ${next.about}`)
+  }
+
   // All monitors, then each one in turn
   const nextScreen = () => send({ type: 'SelectScreen', x: screens.shown + 1 >= screens.count ? -1 : screens.shown + 1 })
 
-  const toggleRecording = () => {
-    if (stopRecordingRef.current) {
-      stopRecordingRef.current()
-      stopRecordingRef.current = null
-      setRecording(false)
-      showToast('Recording saved on this device')
-      return
+  const endSoundForRecording = () => {
+    audioRef.current?.release()
+    if (!soundForRecordingRef.current) return
+    soundForRecordingRef.current = false
+    audioRef.current?.close()
+    audioRef.current = null
+    send({ type: 'Audio', down: false })
+  }
+
+  const record = async (kind: 'picture' | 'sound' | 'voice') => {
+    setRecordMenu(false)
+    if (recordingRef.current || !canvasRef.current) return
+    let tracks: MediaStreamTrack[] = []
+    if (kind !== 'picture') {
+      // Created before anything is awaited, while the browser still counts this as a tap
+      if (!audioRef.current) {
+        audioRef.current = createAudioPlayer()
+        audioRef.current.setAudible(false)
+        soundForRecordingRef.current = true
+        send({ type: 'Audio', down: true })
+      }
+      let microphone: MediaStream | undefined
+      if (kind === 'voice') {
+        try {
+          microphone = await navigator.mediaDevices.getUserMedia({ audio: true })
+        } catch {
+          endSoundForRecording()
+          showToast('The browser did not allow the microphone.')
+          return
+        }
+      }
+      tracks = audioRef.current?.record(microphone) ?? []
     }
-    const stop = canvasRef.current ? startRecording(canvasRef.current) : null
-    if (!stop) {
+    const started = canvasRef.current ? startRecording(canvasRef.current, tracks) : null
+    if (!started) {
+      endSoundForRecording()
       showToast('This browser cannot record.')
       return
     }
-    stopRecordingRef.current = stop
-    setRecording(true)
+    recordingRef.current = started
+    setRecording({ paused: false, seconds: 0 })
     send({ type: 'Recording' }) // the PC is told it is being recorded
   }
 
+  const pauseRecording = () => {
+    if (!recording) return
+    if (recording.paused) recordingRef.current?.resume()
+    else recordingRef.current?.pause()
+    setRecording({ ...recording, paused: !recording.paused })
+  }
+
+  const stopRecording = () => {
+    recordingRef.current?.stop()
+    recordingRef.current = null
+    setRecording(null)
+    endSoundForRecording()
+    showToast('Recording saved on this device')
+  }
+
+  const running = recording !== null && !recording.paused
+  useEffect(() => {
+    if (!running) return
+    const timer = window.setInterval(() => setRecording((r) => r && { ...r, seconds: r.seconds + 1 }), 1000)
+    return () => window.clearInterval(timer)
+  }, [running])
+
   const sendChat = (text: string) => {
     send({ type: 'Chat', text })
-    setChatLines((lines) => [...lines.slice(-199), { mine: true, text }])
+    setChatLines((lines) => [...lines.slice(-199), { mine: true, text, at: Date.now() }])
   }
 
   const sendFiles = async (items: Item[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => {
@@ -585,8 +613,17 @@ export default function Workspace() {
       {filesOpen && state === 'streaming' && <FilesPanel fileKey={remote.fileKey} currentKey={() => fileKeyRef.current}
         onClose={() => setFilesOpen(false)}
         onPasteFiles={(files) => { setFilesOpen(false); sendFiles(fromFiles(files), 'paste') }} />}
-      {chat.open && state === 'streaming' && <ChatPanel lines={chatLines} onSend={sendChat}
+      {chat.open && state === 'streaming' && <ChatPanel lines={chatLines} typing={typing} onSend={sendChat}
+        onTyping={() => send({ type: 'Typing' })} onClear={() => setChatLines([])}
         onClose={() => setChat((c) => ({ ...c, open: false }))} />}
+      {recordMenu && state === 'streaming' && (
+        <div className="absolute top-24 left-1/2 -translate-x-1/2 z-30 card !p-2 w-64 space-y-1" role="menu" aria-label="Record">
+          <button type="button" role="menuitem" className="btn-secondary w-full text-xs" onClick={() => record('picture')}>Picture only</button>
+          {remote.audio && <button type="button" role="menuitem" className="btn-secondary w-full text-xs" onClick={() => record('sound')}>Picture and PC sound</button>}
+          {remote.audio && <button type="button" role="menuitem" className="btn-secondary w-full text-xs" onClick={() => record('voice')}>Picture, PC sound and my voice</button>}
+          <button type="button" role="menuitem" className="w-full text-xs text-zinc-400 py-1" onClick={() => setRecordMenu(false)}>Cancel</button>
+        </div>
+      )}
 
       {/* Overlay */}
       {showOverlay && (
@@ -658,12 +695,18 @@ export default function Workspace() {
                 </span>
                 {viewOnly && <span className="shrink-0 px-1.5 text-[11px] text-amber-400">View only</span>}
                 {!viewOnly && <button type="button" className={toolButton} aria-pressed={keyboard} onClick={() => setKeyboard((k) => !k)}>Keyboard</button>}
+                {modes && <button type="button" className={toolButton} title="Change the picture mode" onClick={nextMode}>{mode.label}</button>}
                 {!viewOnly && screens.count > 1 && <button type="button" className={toolButton} onClick={nextScreen}>
                   {screens.shown < 0 ? 'All screens' : `Screen ${screens.shown + 1}`}</button>}
                 {chat.available && <button type="button" className={toolButton}
-                  onClick={() => setChat((c) => ({ ...c, open: !c.open, unread: false }))}>{chat.unread ? 'Chat •' : 'Chat'}</button>}
-                {chat.available && <button type="button" className={`${toolButton} ${recording ? '!text-red-400' : ''}`}
-                  aria-pressed={recording} onClick={toggleRecording}>{recording ? 'Stop recording' : 'Record'}</button>}
+                  onClick={() => setChat((c) => ({ ...c, open: !c.open, unread: 0 }))}>{chat.unread ? `Chat (${chat.unread})` : 'Chat'}</button>}
+                {chat.available && !recording && <button type="button" className={toolButton}
+                  aria-expanded={recordMenu} onClick={() => setRecordMenu((m) => !m)}>Record</button>}
+                {recording && <button type="button" className={`${toolButton} !text-red-400 tabular-nums`} onClick={stopRecording}>
+                  ■ Stop {Math.floor(recording.seconds / 60)}:{String(recording.seconds % 60).padStart(2, '0')}</button>}
+                {recording && <button type="button" className={toolButton} onClick={pauseRecording}>{recording.paused ? 'Resume' : 'Pause'}</button>}
+                <button type="button" className={toolButton} title="Save a picture of the screen to this device"
+                  onClick={() => { if (canvasRef.current) { saveScreenshot(canvasRef.current); showToast('Screenshot saved') } }}>Screenshot</button>
                 <button type="button" className={toolButton} aria-pressed={sound} onClick={toggleSound}>{sound ? 'Sound on' : 'Sound'}</button>
                 {!viewOnly && <button type="button" className={toolButton} onClick={openFiles}>Files</button>}
                 <button type="button" className={toolButton} onClick={() => toggleFullscreen().catch(() => {})}>

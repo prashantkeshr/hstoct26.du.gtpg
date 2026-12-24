@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { parseHostLink } from '../services/hostLink'
+import { rememberKey } from '../services/secure'
 
 interface Props {
   onLink: (link: string) => void
@@ -46,6 +47,7 @@ export default function QrScanner({ onLink, onClose }: Props) {
             if (code) {
               const link = parseHostLink(code.data)
               if (link) {
+                rememberKey(code.data)
                 onLinkRef.current(link)
                 return
               }

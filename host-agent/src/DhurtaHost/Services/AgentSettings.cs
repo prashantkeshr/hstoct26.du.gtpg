@@ -20,6 +20,8 @@ public sealed class AgentSettings
     private volatile bool _askBeforeConnect = true;
     private volatile bool _checkUpdates = true;
     private volatile bool _sendVideo = true;
+    private volatile bool _requireEncryption = true;
+    private volatile bool _secureControl;
     private volatile int _historyDays = 30;
     private volatile int _quality = 1;
 
@@ -39,6 +41,8 @@ public sealed class AgentSettings
         _askBeforeConnect = _db.GetConfig("ask_before_connect") != "0";
         _checkUpdates = _db.GetConfig("check_updates") != "0";
         _sendVideo = _db.GetConfig("send_video") != "0";
+        _requireEncryption = _db.GetConfig("require_encryption") != "0";
+        _secureControl = _db.GetConfig("secure_control") == "1";
         if (int.TryParse(_db.GetConfig("history_days"), out var days)) _historyDays = Math.Clamp(days, 1, 365);
         if (int.TryParse(_db.GetConfig("quality"), out var quality)) _quality = Math.Clamp(quality, 0, 2);
     }
@@ -47,6 +51,18 @@ public sealed class AgentSettings
     {
         get => _remoteAccess;
         set { _remoteAccess = value; Save("remote_access", value); }
+    }
+
+    public bool RequireEncryption
+    {
+        get => _requireEncryption;
+        set { _requireEncryption = value; Save("require_encryption", value); }
+    }
+
+    public bool SecureControl
+    {
+        get => _secureControl;
+        set { _secureControl = value; Save("secure_control", value); }
     }
 
     public bool AllowInput
@@ -105,6 +121,15 @@ public sealed class AgentSettings
     }
 
     public int VideoBitrate => _quality switch { 0 => 2_500_000, 2 => 8_000_000, _ => 4_000_000 };
+
+    /// <summary>A mode chosen on the viewing device; anything else means the quality set on the PC.</summary>
+    public (int Fps, int Jpeg, int MaxWidth, int Bitrate) Profile(string? mode) => mode switch
+    {
+        "sharp" => (15, 85, 2560, 9_000_000),
+        "smooth" => (30, 55, 1280, 3_500_000),
+        "saver" => (8, 40, 960, 700_000),
+        _ => (CaptureProfile.Fps, CaptureProfile.Jpeg, CaptureProfile.MaxWidth, VideoBitrate),
+    };
 
     public bool CheckUpdates
     {

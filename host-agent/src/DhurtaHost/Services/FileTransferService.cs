@@ -9,6 +9,8 @@ public sealed record FileGrant(ClientInfo Client)
 {
     /// <summary>Saved name → full path, for files this connection sent.</summary>
     public ConcurrentDictionary<string, string> Received { get; } = new();
+    /// <summary>Set on encrypted connections.</summary>
+    public byte[]? Key { get; init; }
 }
 
 /// <summary>
@@ -31,10 +33,10 @@ public sealed partial class FileTransferService
         : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Dhurta");
 
     // ── Grants: one per live connection ───────────────────────────────────
-    public string Grant(ClientInfo client)
+    public string Grant(ClientInfo client, byte[]? encryption = null)
     {
         var key = Random();
-        _grants[key] = new FileGrant(client);
+        _grants[key] = new FileGrant(client) { Key = encryption };
         return key;
     }
 
