@@ -13,7 +13,7 @@ export const FEEDBACK_URL = 'https://github.com/prashantkeshr/hstoct26.du.gtpg/i
 export default function Troubleshooting() {
   return (
     <details className="text-left">
-      <summary className="cursor-pointer text-sm text-blue-400">Troubleshooting tips</summary>
+      <summary className="cursor-pointer text-sm text-pink-400">Troubleshooting tips</summary>
       <dl className="mt-3 space-y-2.5 text-xs">
         {STEPS.map(([problem, fix]) => (
           <div key={problem}>
@@ -24,7 +24,7 @@ export default function Troubleshooting() {
       </dl>
       <p className="mt-3 text-xs text-zinc-500">
         Still stuck?{' '}
-        <a href={FEEDBACK_URL} target="_blank" rel="noreferrer" className="text-blue-400 underline">Send feedback on GitHub</a>.
+        <a href={FEEDBACK_URL} target="_blank" rel="noreferrer" className="text-pink-400 underline">Send feedback on GitHub</a>.
         Reports there are public, so leave out your link, password and keys.
       </p>
     </details>

@@ -31,6 +31,23 @@ public sealed class ScreenCaptureService : IDisposable
     public int ScreenWidth { get; private set; }
     public int ScreenHeight { get; private set; }
 
+    /// <summary>The part of the desktop being shown, in Windows' own coordinates.</summary>
+    public Rectangle Area { get; private set; }
+
+    /// <summary>-1 shows every monitor at once.</summary>
+    public int SelectedScreen { get; private set; } = -1;
+
+    public static int ScreenCount => Screen.AllScreens.Length;
+
+    public void SelectScreen(int index)
+    {
+        var screens = Screen.AllScreens;
+        SelectedScreen = index >= 0 && index < screens.Length ? index : -1;
+        Area = SelectedScreen < 0 ? SystemInformation.VirtualScreen : screens[SelectedScreen].Bounds;
+        (ScreenWidth, ScreenHeight) = (Area.Width, Area.Height);
+        ForceNextFrame();
+    }
+
     public ScreenCaptureService(ILogger<ScreenCaptureService> log)
     {
         _log = log;
@@ -59,9 +76,8 @@ public sealed class ScreenCaptureService : IDisposable
         {
             if (_timer is not null) return;
 
-            // Sample screen size once (full virtual screen spanning all monitors)
-            ScreenWidth = SystemInformation.VirtualScreen.Width;
-            ScreenHeight = SystemInformation.VirtualScreen.Height;
+            // Sample the size of what is shown (one monitor, or all of them)
+            SelectScreen(SelectedScreen);
 
             // Cache JPEG codec + quality parameter
             _jpegCodec = GetJpegCodec();
@@ -95,18 +111,18 @@ public sealed class ScreenCaptureService : IDisposable
 
         try
         {
-            int w = ScreenWidth;
-            int h = ScreenHeight;
+            var area = Area;
+            var (w, h) = (area.Width, area.Height);
 
             using var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
             using var g = Graphics.FromImage(bmp);
             g.CopyFromScreen(
-                SystemInformation.VirtualScreen.Left,
-                SystemInformation.VirtualScreen.Top,
+                area.Left,
+                area.Top,
                 0, 0,
                 new Size(w, h),
                 CopyPixelOperation.SourceCopy);
-            DrawPointer(g, Math.Max(1.0, w / (double)_maxWidth));
+            DrawPointer(g, Math.Max(1.0, w / (double)_maxWidth), area.Location);
 
             using var scaled = w > _maxWidth ? Downscale(bmp, _maxWidth) : null;
 
@@ -144,7 +160,7 @@ public sealed class ScreenCaptureService : IDisposable
     }
 
     // Screen copies do not include the mouse pointer, so draw it on top
-    private static void DrawPointer(Graphics g, double zoom)
+    private static void DrawPointer(Graphics g, double zoom, Point origin)
     {
         var info = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
         // 1 = showing, 2 = hidden because a touchscreen was used last; draw it in both cases
@@ -159,8 +175,8 @@ public sealed class ScreenCaptureService : IDisposable
             size = mask.Width;
         }
         var scaled = (int)Math.Round(size * zoom);
-        var x = info.X - (int)Math.Round(icon.HotspotX * zoom) - SystemInformation.VirtualScreen.Left;
-        var y = info.Y - (int)Math.Round(icon.HotspotY * zoom) - SystemInformation.VirtualScreen.Top;
+        var x = info.X - (int)Math.Round(icon.HotspotX * zoom) - origin.X;
+        var y = info.Y - (int)Math.Round(icon.HotspotY * zoom) - origin.Y;
         if (icon.Mask != IntPtr.Zero) DeleteObject(icon.Mask);
         if (icon.Color != IntPtr.Zero) DeleteObject(icon.Color);
 

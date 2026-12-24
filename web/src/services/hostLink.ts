@@ -1,4 +1,6 @@
-const HOST = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)?\.trycloudflare\.com\/?$/i
+// Temporary Cloudflare links, or a permanent address on dhurta.com. Nothing else, so a
+// scanned code cannot send your password to a stranger's server.
+const HOST = /^https:\/\/([a-z0-9-]+(\.[a-z0-9-]+)?\.trycloudflare\.com|[a-z0-9-]+\.dhurta\.com)\/?$/i
 
 // Accepts the desktop app's QR text (…/#host=<link>) or a bare tunnel link
 export function parseHostLink(text: string): string | null {

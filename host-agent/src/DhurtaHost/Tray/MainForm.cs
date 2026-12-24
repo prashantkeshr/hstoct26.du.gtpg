@@ -12,7 +12,7 @@ public sealed record AgentStatus(
     bool NotifyOnConnect, bool RecordHistory, bool KeepAwake, int HistoryDays, int Quality,
     bool AllowAudio, bool AllowFiles, IReadOnlyList<SharedFile> Shared,
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
-    bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy,
+    bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History);
 
 public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates }
@@ -28,7 +28,7 @@ public sealed class MainForm : Form
     private static readonly Color Line = Color.FromArgb(46, 46, 51);
     private static readonly Color Ink = Color.FromArgb(244, 244, 245);
     private static readonly Color Muted = Color.FromArgb(161, 161, 170);
-    private static readonly Color Accent = Color.FromArgb(37, 99, 235);
+    private static readonly Color Accent = Color.FromArgb(219, 39, 119);
     private static readonly Color Good = Color.FromArgb(74, 222, 128);
     private static readonly Color Warn = Color.FromArgb(251, 191, 36);
 
@@ -69,6 +69,8 @@ public sealed class MainForm : Form
     public event Action? SignOutAllRequested;
     public event Action? ClearHistoryRequested;
     public event Action<string[]>? ShareRequested;
+    public event Action<string>? ShareFolderRequested;
+    public event Action<string>? ChatRequested;
     public event Action? StopSharingRequested;
     public event Action? OpenReceivedRequested;
     public event Action? ChangePasswordRequested;
@@ -104,7 +106,7 @@ public sealed class MainForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(ContentWidth + 60, 700);
+        ClientSize = new Size(ContentWidth + 60, 740);
 
         var tabs = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(17, 10, 0, 0), WrapContents = false };
         var host = new Panel { Dock = DockStyle.Fill };
@@ -122,8 +124,19 @@ public sealed class MainForm : Form
 
         Controls.Add(host);
         Controls.Add(tabs);
+        Controls.Add(Banner());
         ShowPage(_pages[0].Tab);
         ResumeLayout(true);
+    }
+
+    // The mark and name above the tabs
+    private static Control Banner()
+    {
+        using var stream = typeof(MainForm).Assembly.GetManifestResourceStream("DhurtaHost.mark.png")!;
+        var banner = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 58, Padding = new Padding(17, 8, 0, 0), WrapContents = false };
+        banner.Controls.Add(new PictureBox { Image = new Bitmap(stream), Size = new Size(44, 44), SizeMode = PictureBoxSizeMode.Zoom });
+        banner.Controls.Add(new Label { Text = "Dhurta Host", AutoSize = true, Font = new Font("Segoe UI Semibold", 15f), ForeColor = Ink, Margin = new Padding(8, 8, 0, 0) });
+        return banner;
     }
 
     public void SelectPage(int index) => ShowPage(_pages[index].Tab);
@@ -182,6 +195,13 @@ public sealed class MainForm : Form
                 ShowDetails(text);
         };
 
+        var chat = ActionButton("Send a message to the selected device", Card);
+        chat.Click += (_, _) =>
+        {
+            var row = _live.SelectedRows.Count > 0 ? _live.SelectedRows[0] : _live.Rows.Count > 0 ? _live.Rows[0] : null;
+            if (row?.Tag is string id) ChatRequested?.Invoke(id);
+        };
+
         var signOut = ActionButton("Sign out all devices", Card);
         signOut.Click += (_, _) =>
         {
@@ -194,7 +214,7 @@ public sealed class MainForm : Form
             if (Confirm("Delete the whole connection history?")) ClearHistoryRequested?.Invoke();
         };
 
-        page.Controls.AddRange([Heading("Connected now"), _live, signOut, Heading("History"), Text("Double-click a line to see everything known about that device.", 8.5f, Muted), _history, clear,
+        page.Controls.AddRange([Heading("Connected now"), _live, chat, signOut, Heading("History"), Text("Double-click a line to see everything known about that device.", 8.5f, Muted), _history, clear,
             Text("The IP address is the one the internet sees, not the phone's address on your Wi-Fi. Hover a cell to see it in full. A device that holds an access key can sign in again until you revoke the key in the web app.", 8.5f, Muted)]);
         return page;
     }
@@ -208,6 +228,12 @@ public sealed class MainForm : Form
             using var dialog = new OpenFileDialog { Multiselect = true, Title = "Files the connected device may download" };
             if (dialog.ShowDialog(this) == DialogResult.OK) ShareRequested?.Invoke(dialog.FileNames);
         };
+        var folder = ActionButton("Share a folder…", Card);
+        folder.Click += (_, _) =>
+        {
+            using var dialog = new FolderBrowserDialog { Description = "The folder is copied into a zip the connected device may download" };
+            if (dialog.ShowDialog(this) == DialogResult.OK) ShareFolderRequested?.Invoke(dialog.SelectedPath);
+        };
         var stop = ActionButton("Stop sharing all", Card);
         stop.Click += (_, _) => StopSharingRequested?.Invoke();
         var open = ActionButton("Open received files", Card);
@@ -217,7 +243,7 @@ public sealed class MainForm : Form
             Heading("File transfer"),
             Option(AgentOption.AllowFiles, "Allow file transfer"),
             Text("A connected device can send files to Downloads\\Dhurta and download only the files listed here.", 8.5f, Muted),
-            Heading("Shared with connected devices"), _shared, share, stop, open,
+            Heading("Shared with connected devices"), _shared, share, folder, stop, open,
         ]);
         return page;
     }
@@ -317,7 +343,7 @@ public sealed class MainForm : Form
         _qr.Visible = _qrHint.Visible = url is not null;
         if (url is not null && url != _qrFor) ShowQr(url);
 
-        _account.Text = s.HasOwner ? "Account: created" : "Account: none yet. Create it now, anyone with the link can.";
+        _account.Text = s.HasOwner ? "Account: created" : $"No account yet. Create it in the web app with setup code {s.SetupCode}";
         _account.ForeColor = s.HasOwner ? Ink : Warn;
         _summary.Text = $"Connected devices: {s.Connections.Count}";
         _summary.ForeColor = s.Connections.Count > 0 ? Good : Ink;

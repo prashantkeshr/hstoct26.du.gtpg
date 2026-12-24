@@ -111,8 +111,8 @@ export default function Settings() {
               aria-checked={unattended}
               onClick={toggleUnattended}
               disabled={unattendedLoading}
-              className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-surface-0 ${
-                unattended ? 'bg-blue-600' : 'bg-surface-3'
+              className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-pink-500 focus:ring-offset-2 focus:ring-offset-surface-0 ${
+                unattended ? 'bg-pink-600' : 'bg-surface-3'
               }`}
             >
               <span

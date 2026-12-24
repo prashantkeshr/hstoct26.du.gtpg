@@ -21,6 +21,8 @@ public sealed partial class FileTransferService
     public const int MaxChunkBytes = 8 * 1024 * 1024;
 
     private readonly ConcurrentDictionary<string, FileGrant> _grants = new();
+    // One folder per send, so a new send never mixes into an older folder
+    private readonly ConcurrentDictionary<string, Lazy<string>> _folders = new();
     private readonly ConcurrentDictionary<string, SharedFile> _shared = new();
     private readonly ConcurrentDictionary<string, (string Key, string FileId, DateTime Until)> _tickets = new();
 
@@ -54,7 +56,14 @@ public sealed partial class FileTransferService
         }
     }
 
-    public void StopSharing() => _shared.Clear();
+    public void StopSharing()
+    {
+        _shared.Clear();
+        // Zips made for sharing are copies; remove them
+        var shared = System.IO.Path.Combine(DatabaseService.DataDirectory, "shared");
+        try { if (Directory.Exists(shared)) Directory.Delete(shared, recursive: true); }
+        catch (IOException) { /* still being downloaded */ }
+    }
 
     public string? Ticket(string key, string fileId)
     {
@@ -77,9 +86,11 @@ public sealed partial class FileTransferService
     {
         foreach (var name in names)
         {
-            if (!grant.Received.TryGetValue(name, out var path) || !System.IO.File.Exists(path)) continue;
+            if (!grant.Received.TryGetValue(name, out var path)) continue;
             var target = FreeName(folder, name);
-            System.IO.File.Move(path, target);
+            if (System.IO.File.Exists(path)) System.IO.File.Move(path, target);
+            else if (Directory.Exists(path)) Directory.Move(path, target);
+            else continue;
             grant.Received.TryRemove(name, out _);
         }
     }
@@ -87,7 +98,7 @@ public sealed partial class FileTransferService
     // ── Device → PC, in chunks because the tunnel limits request size ─────
     /// <returns>The saved name once the last chunk has arrived, otherwise null.</returns>
     public async Task<string?> WriteChunkAsync(
-        string uploadId, string name, long offset, long total, Stream body, CancellationToken ct)
+        string uploadId, string name, string? batch, long offset, long total, Stream body, CancellationToken ct)
     {
         if (!UploadId().IsMatch(uploadId) || total < 0 || total > MaxFileBytes || offset < 0 || offset > total)
             throw new ArgumentException("Bad upload request");
@@ -109,9 +120,47 @@ public sealed partial class FileTransferService
             if (file.Length < total) return null;
         }
 
-        var target = FreeName(ReceiveFolder, SafeName(name));
-        System.IO.File.Move(part, target);
-        return System.IO.Path.GetFileName(target);
+        // "." and ".." are dropped rather than turned into folders
+        var parts = name.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Where(p => p is not ("." or "..")).ToArray();
+        if (parts.Length > 20) throw new ArgumentException("Folders are nested too deeply");
+        if (parts.Length <= 1)
+        {
+            var target = FreeName(ReceiveFolder, SafeName(name));
+            System.IO.File.Move(part, target);
+            return System.IO.Path.GetFileName(target);
+        }
+
+        // Every part is cleaned separately, so nothing can climb out of the receive folder
+        var clean = parts.Select(SafeName).ToArray();
+        clean[0] = _folders.GetOrAdd($"{batch}/{clean[0]}", _ => new Lazy<string>(() =>
+        {
+            var folder = FreeName(ReceiveFolder, clean[0]);
+            Directory.CreateDirectory(folder);
+            return System.IO.Path.GetFileName(folder);
+        })).Value;
+        var directory = System.IO.Path.Combine([ReceiveFolder, .. clean[..^1]]);
+        Directory.CreateDirectory(directory);
+        var file2 = FreeName(directory, clean[^1]);
+        System.IO.File.Move(part, file2);
+        return string.Join('/', [.. clean[..^1], System.IO.Path.GetFileName(file2)]);
+    }
+
+    public long Received(string uploadId)
+    {
+        if (!UploadId().IsMatch(uploadId)) return 0;
+        var part = new FileInfo(System.IO.Path.Combine(ReceiveFolder, $".{uploadId}.part"));
+        return part.Exists ? part.Length : 0;
+    }
+
+    /// <summary>A whole folder is offered as one zip file.</summary>
+    public async Task ShareFolderAsync(string folder)
+    {
+        var shared = System.IO.Path.Combine(DatabaseService.DataDirectory, "shared");
+        Directory.CreateDirectory(shared);
+        var zip = FreeName(shared, new DirectoryInfo(folder).Name.TrimEnd('\\', ':') + ".zip");
+        await Task.Run(() => System.IO.Compression.ZipFile.CreateFromDirectory(folder, zip));
+        Share([zip]);
     }
 
     // The name comes from the other device: no folders, no characters or names Windows treats specially

@@ -44,8 +44,11 @@ public sealed class InputService
 
     public void MouseMove(double x, double y)
     {
-        int sw = _capture.ScreenWidth > 0 ? _capture.ScreenWidth : 1920;
-        int sh = _capture.ScreenHeight > 0 ? _capture.ScreenHeight : 1080;
+        var desktop = SystemInformation.VirtualScreen;
+        x += _capture.Area.Left - desktop.Left;
+        y += _capture.Area.Top - desktop.Top;
+        int sw = desktop.Width;
+        int sh = desktop.Height;
 
         int absX = (int)(x / sw * 65535.0);
         int absY = (int)(y / sh * 65535.0);

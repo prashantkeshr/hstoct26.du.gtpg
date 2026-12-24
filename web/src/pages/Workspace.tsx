@@ -8,7 +8,10 @@ import Tips from '../components/Tips'
 import Troubleshooting from '../components/Troubleshooting'
 import FilesPanel from '../components/FilesPanel'
 import { createAudioPlayer, isAudioPacket } from '../services/audioPlayer'
-import { placeFiles, uploadFile } from '../services/files'
+import { placeFiles, uploadItems } from '../services/files'
+import { fromDrop, fromFiles, type Item } from '../services/folders'
+import ChatPanel, { type ChatLine } from '../components/ChatPanel'
+import { startRecording } from '../services/recorder'
 import { createRemotePointer, type View } from '../services/remotePointer'
 import type { ServerMessage } from '../types'
 import { ServerMessageType } from '../types'
@@ -18,7 +21,7 @@ type IceServer = { urls: string; username?: string; credential?: string }
 // Stays under the agent's 64 KB WebSocket message limit
 const MAX_CLIPBOARD_MESSAGE_BYTES = 60_000
 // A small ring for the local pointer when the PC draws the real one into the picture
-const DOT_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Ccircle cx='5' cy='5' r='3' fill='%233b82f6' stroke='white'/%3E%3C/svg%3E") 5 5, default`
+const DOT_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Ccircle cx='5' cy='5' r='3' fill='%23ec4899' stroke='white'/%3E%3C/svg%3E") 5 5, default`
 
 export default function Workspace() {
   const { deviceId } = useParams<{ deviceId: string }>()
@@ -38,9 +41,14 @@ export default function Workspace() {
   const pingSentRef = useRef(0)
   const audioRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null)
   const fileKeyRef = useRef('')
-  const sendFilesRef = useRef<(files: File[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => void>(() => {})
+  const sendFilesRef = useRef<(items: Item[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => void>(() => {})
 
   const [sound, setSound] = useState(false)
+  const [screens, setScreens] = useState({ count: 1, shown: -1 })
+  const [chat, setChat] = useState({ available: false, open: false, unread: false })
+  const [chatLines, setChatLines] = useState<ChatLine[]>([])
+  const [recording, setRecording] = useState(false)
+  const stopRecordingRef = useRef<(() => void) | null>(null)
   const [viewOnly, setViewOnly] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
   const [remote, setRemote] = useState({ audio: false, fileKey: '' })
@@ -217,6 +225,7 @@ export default function Workspace() {
         // Keep listening after a reconnect
         if (audioRef.current) signalingRef.current?.send({ type: 'Audio', down: true })
         setViewOnly(!!msg.viewOnly)
+        setChat((c) => ({ ...c, available: !!msg.chat }))
         setStateAndRef('auth')
         break
 
@@ -228,6 +237,9 @@ export default function Workspace() {
         const width = msg.screenWidth ?? msg.width ?? 1920
         const height = msg.screenHeight ?? msg.height ?? 1080
         screenRef.current = { width, height }
+        setScreens({ count: msg.screens ?? 1, shown: msg.screen ?? -1 })
+        viewRef.current = { scale: 1, x: 0, y: 0 }
+        setViewState(viewRef.current)
         setScreenDimensions(width, height)
         if (canvasRef.current) {
           canvasRef.current.width = width
@@ -275,6 +287,14 @@ export default function Workspace() {
           showToast('Copied from host')
         }
         break
+
+      case ServerMessageType.Chat: {
+        const text = msg.text
+        if (!text) break
+        setChatLines((lines) => [...lines.slice(-199), { mine: false, text }])
+        setChat((c) => ({ ...c, unread: !c.open }))
+        break
+      }
 
       case ServerMessageType.AuthFail:
         setStateAndRef('error')
@@ -324,7 +344,7 @@ export default function Workspace() {
       // A copied file or screenshot is sent over and pasted on the PC
       const files = Array.from(e.clipboardData?.files ?? [])
       if (!text && files.length) {
-        sendFilesRef.current(files, 'paste')
+        sendFilesRef.current(fromFiles(files), 'paste')
         return
       }
       if (text) {
@@ -347,6 +367,8 @@ export default function Workspace() {
     return () => {
       window.removeEventListener('paste', onPaste)
       sc.disconnect()
+      stopRecordingRef.current?.()
+      stopRecordingRef.current = null
       audioRef.current?.close()
       audioRef.current = null
       signalingRef.current = null
@@ -407,21 +429,44 @@ export default function Workspace() {
     else showToast('Update Dhurta Host on your PC to transfer files.')
   }
 
-  const sendFiles = async (files: File[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => {
-    const key = fileKeyRef.current
-    if (!key) {
+  // All monitors, then each one in turn
+  const nextScreen = () => send({ type: 'SelectScreen', x: screens.shown + 1 >= screens.count ? -1 : screens.shown + 1 })
+
+  const toggleRecording = () => {
+    if (stopRecordingRef.current) {
+      stopRecordingRef.current()
+      stopRecordingRef.current = null
+      setRecording(false)
+      showToast('Recording saved on this device')
+      return
+    }
+    const stop = canvasRef.current ? startRecording(canvasRef.current) : null
+    if (!stop) {
+      showToast('This browser cannot record.')
+      return
+    }
+    stopRecordingRef.current = stop
+    setRecording(true)
+    send({ type: 'Recording' }) // the PC is told it is being recorded
+  }
+
+  const sendChat = (text: string) => {
+    send({ type: 'Chat', text })
+    setChatLines((lines) => [...lines.slice(-199), { mine: true, text }])
+  }
+
+  const sendFiles = async (items: Item[], mode: 'drop' | 'paste', at?: { x: number; y: number }) => {
+    if (!fileKeyRef.current) {
       showToast(viewOnly ? 'View only: the PC did not give you control.' : 'Update Dhurta Host on your PC to send files.')
       return
     }
     try {
-      const names: string[] = []
-      for (const file of files) {
-        names.push(await uploadFile(key, file, (f) => showToast(`Sending ${file.name}: ${Math.round(f * 100)}%`)))
-      }
-      showToast(await placeFiles(key, names, mode, at))
+      if (!items.length) return
+      const names = await uploadItems(() => fileKeyRef.current, items, showToast)
+      showToast(await placeFiles(fileKeyRef.current, names, mode, at))
     } catch (e) {
       showToast(e instanceof Error && e.name !== 'TypeError' && e.name !== 'NotReadableError'
-        ? e.message : 'Could not send it. Folders cannot be sent; zip them first.')
+        ? e.message : 'Could not send it. Check the connection and try again.')
     }
   }
   sendFilesRef.current = sendFiles
@@ -451,7 +496,7 @@ export default function Workspace() {
         const image = item.types.find((t) => t.startsWith('image/'))
         if (image) {
           const blob = await item.getType(image)
-          sendFiles([new File([blob], `pasted.${image.split('/')[1]}`, { type: image })], 'paste')
+          sendFiles(fromFiles([new File([blob], `pasted.${image.split('/')[1]}`, { type: image })]), 'paste')
           return
         }
       }
@@ -465,9 +510,9 @@ export default function Workspace() {
     e.preventDefault()
     if (state !== 'streaming' || viewOnly || !canvasRef.current) return
     const at = pointer.locate(canvasRef.current, { x: e.clientX, y: e.clientY })
-    const files = Array.from(e.dataTransfer.files)
-    if (files.length) {
-      sendFiles(files, 'drop', at)
+    if (e.dataTransfer.files.length) {
+      fromDrop(e.dataTransfer).then((items) => sendFiles(items, 'drop', at))
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Could not read that folder.'))
       return
     }
     const text = e.dataTransfer.getData('text/plain')
@@ -511,8 +556,11 @@ export default function Workspace() {
 
       {keyboard && state === 'streaming' && <KeyboardBar send={send} canType={features.textInput} />}
       {tips && <Tips onClose={() => setTips(false)} />}
-      {filesOpen && state === 'streaming' && <FilesPanel fileKey={remote.fileKey} onClose={() => setFilesOpen(false)}
-        onPasteFiles={(files) => { setFilesOpen(false); sendFiles(files, 'paste') }} />}
+      {filesOpen && state === 'streaming' && <FilesPanel fileKey={remote.fileKey} currentKey={() => fileKeyRef.current}
+        onClose={() => setFilesOpen(false)}
+        onPasteFiles={(files) => { setFilesOpen(false); sendFiles(fromFiles(files), 'paste') }} />}
+      {chat.open && state === 'streaming' && <ChatPanel lines={chatLines} onSend={sendChat}
+        onClose={() => setChat((c) => ({ ...c, open: false }))} />}
 
       {/* Overlay */}
       {showOverlay && (
@@ -584,6 +632,12 @@ export default function Workspace() {
                 </span>
                 {viewOnly && <span className="shrink-0 px-1.5 text-[11px] text-amber-400">View only</span>}
                 {!viewOnly && <button type="button" className={toolButton} aria-pressed={keyboard} onClick={() => setKeyboard((k) => !k)}>Keyboard</button>}
+                {!viewOnly && screens.count > 1 && <button type="button" className={toolButton} onClick={nextScreen}>
+                  {screens.shown < 0 ? 'All screens' : `Screen ${screens.shown + 1}`}</button>}
+                {chat.available && <button type="button" className={toolButton}
+                  onClick={() => setChat((c) => ({ ...c, open: !c.open, unread: false }))}>{chat.unread ? 'Chat •' : 'Chat'}</button>}
+                {chat.available && <button type="button" className={`${toolButton} ${recording ? '!text-red-400' : ''}`}
+                  aria-pressed={recording} onClick={toggleRecording}>{recording ? 'Stop recording' : 'Record'}</button>}
                 <button type="button" className={toolButton} aria-pressed={sound} onClick={toggleSound}>{sound ? 'Sound on' : 'Sound'}</button>
                 {!viewOnly && <button type="button" className={toolButton} onClick={openFiles}>Files</button>}
                 <button type="button" className={toolButton} onClick={() => toggleFullscreen().catch(() => {})}>
@@ -609,7 +663,7 @@ export default function Workspace() {
 function StatusOverlay({ title, subtitle }: { title: string; subtitle: string }) {
   return (
     <div className="text-center">
-      <div className="w-8 h-8 rounded-full border-2 border-zinc-700 border-t-blue-500 animate-spin mx-auto mb-5" />
+      <div className="w-8 h-8 rounded-full border-2 border-zinc-700 border-t-pink-500 animate-spin mx-auto mb-5" />
       <h2 className="text-white text-base font-semibold mb-1">{title}</h2>
       <p className="text-zinc-400 text-sm">{subtitle}</p>
     </div>

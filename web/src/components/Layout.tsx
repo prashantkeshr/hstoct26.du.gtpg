@@ -1,4 +1,5 @@
 import { Link, useNavigate, useLocation } from 'react-router-dom'
+import Brand from './Brand'
 import { logout } from '../services/auth'
 import { useAuthStore, useDeviceStore } from '../stores'
 
@@ -30,8 +31,8 @@ export default function Layout({ children, title }: LayoutProps) {
       {/* Header */}
       <header className="border-b border-border bg-surface-1 sticky top-0 z-40">
         <div className="max-w-5xl mx-auto px-4 h-14 flex items-center gap-6">
-          <Link to="/dashboard" className="text-sm font-semibold tracking-tight text-white">
-            Dhurta Host
+          <Link to="/dashboard" className="shrink-0">
+            <Brand />
           </Link>
 
           <nav className="flex items-center gap-1 ml-2">

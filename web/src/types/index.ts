@@ -49,6 +49,7 @@ export const ServerMessageType = {
   WebRtcOffer: 'WebRtcOffer',
   WebRtcAnswer: 'WebRtcAnswer',
   IceCandidate: 'IceCandidate',
+  Chat: 'Chat',
   ClipboardText: 'ClipboardText',
   Pong: 'Pong',
   Error: 'Error',
@@ -75,6 +76,9 @@ export interface ServerMessage {
   trust?: string
   screenWidth?: number
   screenHeight?: number
+  screens?: number
+  screen?: number
+  chat?: boolean
   // AuthFail
   reason?: string
   // Error

@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import Brand from '../components/Brand'
 
 export default function Landing() {
   return (
@@ -6,7 +7,7 @@ export default function Landing() {
       {/* Nav */}
       <nav className="border-b border-border">
         <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between">
-          <span className="text-sm font-semibold">Dhurta Host</span>
+          <Brand />
           <div className="flex items-center gap-3">
             <Link to="/help" className="text-sm text-zinc-400 hover:text-zinc-200 transition-colors">
               Help
@@ -20,9 +21,11 @@ export default function Landing() {
 
       {/* Hero */}
       <main className="flex-1 max-w-5xl mx-auto px-4">
-        <div className="py-20 text-center">
-          <div className="inline-flex items-center gap-2 text-xs font-medium text-blue-400 bg-blue-500/10 border border-blue-500/20 rounded-full px-3 py-1 mb-6">
-            <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
+        <div className="py-16 text-center">
+          <img src="/brand/mark.png" alt="Dhurta Host" width={128} height={128} className="mx-auto mb-4" />
+          <p className="text-sm text-zinc-300 mb-4">Remote Access. Made <span className="brand-text font-semibold">Simple.</span></p>
+          <div className="inline-flex items-center gap-2 text-xs font-medium text-pink-400 bg-pink-500/10 border border-pink-500/20 rounded-full px-3 py-1 mb-6">
+            <span className="w-1.5 h-1.5 rounded-full bg-pink-400 animate-pulse" />
             Self-hosted — no paid services
           </div>
 

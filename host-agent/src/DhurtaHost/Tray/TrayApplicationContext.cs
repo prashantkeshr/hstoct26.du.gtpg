@@ -18,6 +18,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly AuthService _auth;
     private readonly UpdateService _updates;
     private Release? _newer;
+    private readonly Dictionary<string, ChatWindow> _chats = new();
     private string _updateStatus = $"You have version {UpdateService.Current}.";
     private bool _updateBusy;
     private DateTime _nextCheck = DateTime.UtcNow.AddSeconds(20);
@@ -75,6 +76,25 @@ public sealed class TrayApplicationContext : ApplicationContext
         _form.RetentionChanged += days => { _settings.HistoryDays = days; _accessLog.Prune(); Refresh(); };
         _form.DisconnectRequested += id => { _sessions.Disconnect(id); Refresh(); };
         _form.ShareRequested += paths => { _files.Share(paths); Refresh(); };
+        _form.ShareFolderRequested += async folder =>
+        {
+            try { await _files.ShareFolderAsync(folder); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _tray.ShowBalloonTip(4000, "Could not share that folder", ex.Message, ToolTipIcon.Warning);
+            }
+            Refresh();
+        };
+        _form.ChatRequested += id =>
+        {
+            if (_sessions.Connections.FirstOrDefault(c => c.Id == id) is { } who) OpenChat(who);
+        };
+        _sessions.ChatReceived += (who, text) => _form.BeginInvoke(() => OpenChat(who).Add(who.Device, text));
+        _sessions.RecordingStarted += who => _form.BeginInvoke(() =>
+        {
+            _accessLog.Add("Recording started", new ClientInfo(who.Ip, who.Device));
+            _tray.ShowBalloonTip(5000, "The screen is being recorded", $"{who.Device} started recording.", ToolTipIcon.Warning);
+        });
         _form.StopSharingRequested += () => { _files.StopSharing(); Refresh(); };
         _form.OpenReceivedRequested += () =>
         {
@@ -136,6 +156,17 @@ public sealed class TrayApplicationContext : ApplicationContext
     }
 
     private void Record(string what) => _accessLog.Add(what, new ClientInfo("", "This PC"));
+
+    private ChatWindow OpenChat(LiveConnection who)
+    {
+        if (!_chats.TryGetValue(who.Id, out var window) || window.IsDisposed)
+        {
+            window = new ChatWindow(who.Device, text => _sessions.SendChat(who.Id, text));
+            _chats[who.Id] = window;
+        }
+        window.Show();
+        return window;
+    }
 
     // Called from a connection's thread; the question itself belongs on the window thread
     private async Task<Approval> AskApproval(ClientInfo client, CancellationToken ct)
@@ -245,7 +276,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.AllowAudio, _settings.AllowFiles, _files.Shared,
             _settings.AskBeforeConnect, _security.TwoFactorOn, _security.Trusted.Count,
             _settings.CheckUpdates, _updateStatus,
-            _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy,
+            _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode,
             _sessions.Connections, _accessLog.Recent()));
     }
 

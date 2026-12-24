@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import Brand from '../components/Brand'
 
 export default function Help() {
   return (
@@ -6,7 +7,7 @@ export default function Help() {
       {/* Nav */}
       <nav className="border-b border-border">
         <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between">
-          <Link to="/" className="text-sm font-semibold text-white">Dhurta Host</Link>
+          <Link to="/"><Brand /></Link>
           <Link to="/auth" className="btn-primary text-sm">Connect</Link>
         </div>
       </nav>
@@ -139,7 +140,7 @@ function Section({ step, title, children }: { step: number; title: string; child
   return (
     <div>
       <div className="flex items-center gap-3 mb-3">
-        <span className="flex-shrink-0 w-6 h-6 rounded-full bg-blue-600 flex items-center justify-center text-xs font-semibold text-white">
+        <span className="flex-shrink-0 w-6 h-6 rounded-full bg-pink-600 flex items-center justify-center text-xs font-semibold text-white">
           {step}
         </span>
         <h2 className="text-base font-semibold text-white">{title}</h2>

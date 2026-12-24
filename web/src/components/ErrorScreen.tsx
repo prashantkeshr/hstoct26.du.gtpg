@@ -9,6 +9,7 @@ export function ErrorScreen({ title, message, details }: Props) {
   return (
     <div className="min-h-screen flex items-center justify-center px-4 py-8">
       <div className="card w-full max-w-sm text-center space-y-4">
+        <img src="/brand/mark.png" alt="Dhurta Host" width={64} height={64} className="mx-auto" />
         <h1 className="text-lg font-semibold text-white">{title}</h1>
         <p className="text-sm text-zinc-400">{message}</p>
         {details && <p className="text-xs font-mono text-zinc-500 break-words">{details}</p>}

@@ -14,7 +14,8 @@ public enum ClientMessageType
     ClipboardGet, ClipboardSet,
     WebRtcOffer, WebRtcAnswer, IceCandidate,
     Ping, Disconnect,
-    TextInput, FrameAck, Audio
+    TextInput, FrameAck, Audio,
+    Chat, SelectScreen, Recording
 }
 
 public sealed class ClientMessage
@@ -64,7 +65,8 @@ public enum ServerMessageType
     WebRtcOffer, WebRtcAnswer, IceCandidate,
     ClipboardText,
     Pong, Error,
-    Waiting                 // the person at the PC has not answered yet
+    Waiting,                // the person at the PC has not answered yet
+    Chat
 }
 
 public static class ServerMessage
@@ -76,7 +78,7 @@ public static class ServerMessage
     };
 
     public static string AuthOk(string sessionId, int w, int h, string? fileKey, bool viewOnly, string? trust) =>
-        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, fileKey, viewOnly, trust });
+        Serialize(new { type = ServerMessageType.AuthOk, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, chat = true, fileKey, viewOnly, trust });
 
     public static string Waiting() =>
         Serialize(new { type = ServerMessageType.Waiting });
@@ -84,8 +86,11 @@ public static class ServerMessage
     public static string AuthFail(string reason) =>
         Serialize(new { type = ServerMessageType.AuthFail, reason });
 
-    public static string ScreenInfo(int w, int h) =>
-        Serialize(new { type = ServerMessageType.ScreenInfo, screenWidth = w, screenHeight = h });
+    public static string ScreenInfo(int w, int h, int screens = 1, int screen = -1) =>
+        Serialize(new { type = ServerMessageType.ScreenInfo, screenWidth = w, screenHeight = h, screens, screen });
+
+    public static string Chat(string text) =>
+        Serialize(new { type = ServerMessageType.Chat, text });
 
     public static string Frame(string base64Jpeg) =>
         Serialize(new { type = ServerMessageType.Frame, data = base64Jpeg });

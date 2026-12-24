@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { downloadFile, listFiles, uploadFile, type SharedFile } from '../services/files'
+import { downloadFile, listFiles, uploadItems, type SharedFile } from '../services/files'
+import { fromFiles } from '../services/folders'
 
 const size = (bytes: number) => bytes < 1_048_576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`
 
-interface Props { fileKey: string; onClose: () => void; onPasteFiles: (files: File[]) => void }
+interface Props { fileKey: string; currentKey: () => string; onClose: () => void; onPasteFiles: (files: File[]) => void }
 
-export default function FilesPanel({ fileKey, onClose, onPasteFiles }: Props) {
+export default function FilesPanel({ fileKey, currentKey, onClose, onPasteFiles }: Props) {
   const [files, setFiles] = useState<SharedFile[]>([])
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
@@ -21,10 +22,8 @@ export default function FilesPanel({ fileKey, onClose, onPasteFiles }: Props) {
   const send = async (list: FileList) => {
     setBusy(true)
     try {
-      for (const file of Array.from(list)) {
-        const saved = await uploadFile(fileKey, file, (f) => setStatus(`Sending ${file.name}: ${Math.round(f * 100)}%`))
-        setStatus(`Saved on the PC as ${saved} in Downloads\\Dhurta`)
-      }
+      const names = await uploadItems(currentKey, fromFiles(list), setStatus)
+      setStatus(`Saved on the PC in Downloads\\Dhurta: ${names.join(', ')}`)
     } catch (e) { fail(e) }
     setBusy(false)
   }
@@ -39,6 +38,11 @@ export default function FilesPanel({ fileKey, onClose, onPasteFiles }: Props) {
             <input type="file" multiple className="sr-only" disabled={busy}
               onChange={(e) => { if (e.target.files?.length) send(e.target.files); e.target.value = '' }} />
           </label>
+          <label className={`btn-secondary w-full cursor-pointer mt-2 ${busy ? 'opacity-50 pointer-events-none' : ''}`}>
+            Send a folder
+            <input type="file" className="sr-only" disabled={busy} {...{ webkitdirectory: '' }}
+              onChange={(e) => { if (e.target.files?.length) send(e.target.files); e.target.value = '' }} />
+          </label>
           <label className="btn-secondary w-full cursor-pointer mt-2">
             Send and paste into the open window
             <input type="file" multiple className="sr-only"
@@ -50,7 +54,7 @@ export default function FilesPanel({ fileKey, onClose, onPasteFiles }: Props) {
         <div>
           <div className="flex items-center justify-between mb-2">
             <h2 className="text-sm font-semibold text-white">Shared by the PC</h2>
-            <button type="button" onClick={refresh} className="text-xs text-blue-400">Refresh</button>
+            <button type="button" onClick={refresh} className="text-xs text-pink-400">Refresh</button>
           </div>
           {files.length === 0 && <p className="text-xs text-zinc-500">Nothing yet. Copy files on the PC and tap Copy here, or use Dhurta Host → Files → Share files.</p>}
           <ul className="space-y-1.5">

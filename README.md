@@ -1,3 +1,5 @@
+<p align="center"><img src="web/public/brand/mark.png" width="96" alt="Dhurta Host"></p>
+
 # Dhurta Host
 
 Browser-based Windows remote desktop. Self-hosted, zero infrastructure cost, no paid services.

@@ -36,7 +36,7 @@ export default function Dashboard() {
     <Layout title="Devices">
       {loading && (
         <div className="flex items-center gap-3 text-sm text-zinc-400">
-          <span className="w-4 h-4 rounded-full border-2 border-zinc-600 border-t-blue-500 animate-spin" />
+          <span className="w-4 h-4 rounded-full border-2 border-zinc-600 border-t-pink-500 animate-spin" />
           Loading device…
         </div>
       )}

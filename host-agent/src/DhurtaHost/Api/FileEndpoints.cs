@@ -41,7 +41,7 @@ public static class FileEndpoints
             var drop = req.Mode == "drop";
             var (x, y) = ((int)req.X, (int)req.Y);
             var folder = drop
-                ? await targets.FolderAtAsync(x + SystemInformation.VirtualScreen.Left, y + SystemInformation.VirtualScreen.Top)
+                ? await targets.FolderAtAsync(x + capture.Area.Left, y + capture.Area.Top)
                 : await targets.ForegroundFolderAsync();
             try
             {
@@ -70,7 +70,12 @@ public static class FileEndpoints
             }
         });
 
-        group.MapPost("/upload/{uploadId}", async (string uploadId, string name, long offset, long total,
+        // How much of an interrupted upload arrived, so it can carry on from there
+        group.MapGet("/upload/{uploadId}", (string uploadId, FileTransferService files, AgentSettings settings,
+            HttpContext ctx) => Allowed(files, settings, ctx) is null ? Denied(settings)
+                : Results.Ok(new { received = files.Received(uploadId) }));
+
+        group.MapPost("/upload/{uploadId}", async (string uploadId, string name, long offset, long total, string? batch,
             FileTransferService files, AgentSettings settings, AccessLog log, HttpContext ctx) =>
         {
             if (Allowed(files, settings, ctx) is not { } grant) return Denied(settings);
@@ -78,10 +83,12 @@ public static class FileEndpoints
                 return Results.StatusCode(413);
             try
             {
-                var saved = await files.WriteChunkAsync(uploadId, name, offset, total, ctx.Request.Body, ctx.RequestAborted);
+                var saved = await files.WriteChunkAsync(uploadId, name, batch, offset, total, ctx.Request.Body, ctx.RequestAborted);
                 if (saved is not null)
                 {
-                    grant.Received[saved] = Path.Combine(files.ReceiveFolder, saved);
+                    // A folder is placed as one thing, under its top name
+                    var top = saved.Split('/')[0];
+                    grant.Received[top] = Path.Combine(files.ReceiveFolder, top);
                     log.Add("File received", grant.Client.Note($"File: {saved}"));
                 }
                 return Results.Ok(new { saved });

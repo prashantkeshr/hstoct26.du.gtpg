@@ -123,12 +123,12 @@ export async function loginWithKey(key: string): Promise<AuthResult> {
   }
 }
 
-export async function setupOwner(username: string, password: string): Promise<AuthResult> {
+export async function setupOwner(username: string, password: string, code: string): Promise<AuthResult> {
   try {
     const res = await fetch(ep('/api/auth/setup'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, code }),
       signal: AbortSignal.timeout(10_000),
     })
     if (res.status === 409) return { ok: false, error: 'Owner already configured.' }

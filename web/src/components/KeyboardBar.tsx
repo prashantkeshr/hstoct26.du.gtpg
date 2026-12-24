@@ -130,7 +130,7 @@ export default function KeyboardBar({ send, canType }: Props) {
         {MODIFIERS.map(([label, , code]) => (
           <button key={code} type="button" onPointerDown={keepFocus} aria-pressed={held.includes(code)}
             onClick={() => setHeld((h) => h.includes(code) ? h.filter((c) => c !== code) : [...h, code])}
-            className={`${buttonClass} ${held.includes(code) ? 'bg-blue-600 text-white' : 'bg-surface-2 text-zinc-200'}`}>
+            className={`${buttonClass} ${held.includes(code) ? 'bg-pink-600 text-white' : 'bg-surface-2 text-zinc-200'}`}>
             {label}
           </button>
         ))}

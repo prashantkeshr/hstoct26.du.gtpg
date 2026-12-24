@@ -11,10 +11,19 @@ public static class AuthEndpoints
 
         // ── Setup: create owner account (first-run only) ──────────────────
         group.MapPost("/setup", async (SetupRequest req, DatabaseService db,
-            AuthService auth, DeviceService device, HttpContext ctx) =>
+            AuthService auth, DeviceService device, SecurityService security, RateLimiterService limiter,
+            AccessLog log, HttpContext ctx) =>
         {
             if (db.HasOwner())
                 return Results.Conflict(new { error = "Owner already configured." });
+
+            if (limiter.IsAuthLocked(GetClientIp(ctx)) || limiter.IsSignInLocked)
+                return Results.StatusCode(429);
+            if (req.Code?.Trim() != security.SetupCode)
+            {
+                AuthFailure(limiter, GetClientIp(ctx), log, ctx);
+                return Results.BadRequest(new { error = "Enter the setup code shown in Dhurta Host on your PC." });
+            }
 
             if (string.IsNullOrWhiteSpace(req.Username) || req.Username.Length > 64)
                 return Results.BadRequest(new { error = "Invalid username." });
@@ -264,7 +273,7 @@ public static class AuthEndpoints
 
 // ── Request DTOs ──────────────────────────────────────────────────────────────
 
-public record SetupRequest(string Username, string Password);
+public record SetupRequest(string Username, string Password, string? Code = null);
 public record LoginRequest(string Username, string Password, string? Code = null);
 public record AccessKeyLoginRequest(string Key);
 public record RefreshRequest(string? AccessToken, string RefreshToken);

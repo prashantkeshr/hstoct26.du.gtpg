@@ -20,7 +20,7 @@ internal static class SecurityDialogs
     private static readonly Color Card = Color.FromArgb(27, 27, 31);
     private static readonly Color Ink = Color.FromArgb(244, 244, 245);
     private static readonly Color Muted = Color.FromArgb(161, 161, 170);
-    private static readonly Color Accent = Color.FromArgb(37, 99, 235);
+    private static readonly Color Accent = Color.FromArgb(219, 39, 119);
 
     // The lines worth reading before deciding
     private static readonly string[] Summary = ["First time", "Browser seen", "Signed in with", "Country", "Model", "Time zone"];

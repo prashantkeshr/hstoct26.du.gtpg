@@ -6,7 +6,7 @@ export default {
     extend: {
       colors: {
         surface: {
-          0: '#0c0c0e',
+          0: '#09070b',
           1: '#17171a',
           2: '#202024',
           3: '#2a2a2f',

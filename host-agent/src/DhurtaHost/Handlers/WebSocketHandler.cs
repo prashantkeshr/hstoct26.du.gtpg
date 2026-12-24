@@ -36,7 +36,16 @@ public sealed class WebSocketHandler
     private readonly SemaphoreSlim _asking = new(1, 1);
     private int _waiting;
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Outbox> _outboxes = new();
+
     public event Action<LiveConnection>? DeviceConnected;
+    public event Action<LiveConnection, string>? ChatReceived;
+    public event Action<LiveConnection>? RecordingStarted;
+
+    public void SendChat(string connectionId, string text)
+    {
+        if (_outboxes.TryGetValue(connectionId, out var outbox)) outbox.Signal(ServerMessage.Chat(text));
+    }
 
     /// <summary>Shows the question on the PC. With nothing to show it, untrusted devices are refused.</summary>
     public Func<ClientInfo, CancellationToken, Task<Approval>>? Approver { get; set; }
@@ -204,7 +213,7 @@ public sealed class WebSocketHandler
 
             await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h,
                 fileKey = viewOnly ? null : _files.Grant(client), viewOnly, newTrust), ct);
-            await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h), ct);
+            await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h, ScreenCaptureService.ScreenCount, _capture.SelectedScreen), ct);
 
             var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now, client.Details);
             _connected[connectionId] = (ws, sessionId, info);
@@ -218,6 +227,7 @@ public sealed class WebSocketHandler
 
             var outbox = new Outbox(msg.Binary ? MaxFramesInFlight : int.MaxValue);
             session.SignalingMessageReady += outbox.Signal;
+            _outboxes[connectionId] = outbox;
             listener = packet => { if (_settings.AllowAudio) outbox.Audio(packet); };
 
             string offerSdp = await session.InitAsync();
@@ -256,6 +266,7 @@ public sealed class WebSocketHandler
         finally
         {
             session?.Dispose();
+            _outboxes.TryRemove(connectionId, out _);
             if (listener is not null) _audio.Unsubscribe(listener);
             if (fileKey is not null) _files.Revoke(fileKey);
             if (_connected.TryRemove(connectionId, out var gone))
@@ -356,6 +367,20 @@ public sealed class WebSocketHandler
                         await SendTextAsync(ws, ServerMessage.Error("AUDIO_OFF", _settings.AllowAudio
                             ? "The PC has no sound device to capture."
                             : "Turn on 'Share PC sound' in Dhurta Host on your PC."), ct);
+                }
+                else if (clientMsg.Type is ClientMessageType.Chat or ClientMessageType.Recording)
+                {
+                    if (_connected.Values.FirstOrDefault(c => c.Socket == ws).Info is not { } who) continue;
+                    if (clientMsg.Type == ClientMessageType.Recording) RecordingStarted?.Invoke(who);
+                    else if (clientMsg.Text?.Trim() is { Length: > 0 and <= 2000 } words) ChatReceived?.Invoke(who, words);
+                }
+                else if (clientMsg.Type == ClientMessageType.SelectScreen)
+                {
+                    if (viewOnly) continue;
+                    _capture.SelectScreen((int)clientMsg.X);
+                    var shown = ServerMessage.ScreenInfo(_capture.ScreenWidth, _capture.ScreenHeight,
+                        ScreenCaptureService.ScreenCount, _capture.SelectedScreen);
+                    foreach (var other in _outboxes.Values) other.Signal(shown);
                 }
                 else await RouteMessageAsync(ws, clientMsg, sessionId, session, viewOnly, ct);
             }

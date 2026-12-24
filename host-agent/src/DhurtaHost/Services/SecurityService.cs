@@ -15,6 +15,9 @@ public sealed class SecurityService
 
     public SecurityService(DatabaseService db) => _db = db;
 
+    /// <summary>Shown only in the window on this PC, and needed to create the first account.</summary>
+    public string SetupCode { get; } = RandomNumberGenerator.GetInt32(1_000_000).ToString("D6");
+
     public bool TwoFactorOn => !string.IsNullOrEmpty(_db.GetConfig("totp_secret"));
 
     public static string NewSecret() =>

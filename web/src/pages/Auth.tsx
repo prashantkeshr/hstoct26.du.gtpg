@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
+import Brand from '../components/Brand'
 import { checkEndpoint, login, loginWithKey, setupOwner, getEndpoint, setEndpoint } from '../services/auth'
 import { useAuthStore } from '../stores'
 import QrScanner from '../components/QrScanner'
@@ -17,6 +18,7 @@ export default function Auth() {
   const [scanning, setScanning] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [setupCode, setSetupCode] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [accessKey, setAccessKey] = useState('')
   const [code, setCode] = useState('')
@@ -64,7 +66,7 @@ export default function Auth() {
     setLoading(true)
     setError('')
     try {
-      const result = await setupOwner(username, password)
+      const result = await setupOwner(username, password, setupCode)
       if (!result.ok) {
         setError(result.error ?? 'Setup failed.')
         return
@@ -123,7 +125,7 @@ export default function Auth() {
       <div className="w-full max-w-sm">
         {/* Logo */}
         <div className="text-center mb-8">
-          <div className="text-base font-semibold text-white mb-1">Dhurta Host</div>
+          <div className="mb-2 flex justify-center"><Brand size="lg" /></div>
           <p className="text-sm text-zinc-400">
             {step === 'endpoint' && 'Enter your Host Agent URL'}
             {step === 'setup' && 'Create your account'}
@@ -183,6 +185,17 @@ export default function Auth() {
             <div className="space-y-4">
               <div className="text-xs text-zinc-400 bg-surface-2 rounded-lg px-3 py-2.5 border border-border">
                 First-run setup — creating owner account on the host.
+              </div>
+              <div>
+                <label className="label">Setup code</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="input"
+                  placeholder="6 digits, shown on your PC"
+                  value={setupCode}
+                  onChange={(e) => setSetupCode(e.target.value)}
+                />
               </div>
               <div>
                 <label className="label">Username</label>

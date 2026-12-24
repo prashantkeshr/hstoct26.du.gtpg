@@ -7,6 +7,7 @@ public sealed class TunnelService : IDisposable
     private readonly ILogger<TunnelService> _log;
     private readonly IConfiguration _cfg;
     private Process? _cloudflared;
+    private string? _ownAddress;
     private bool _running;
 
     public string? PublicUrl { get; private set; }
@@ -33,6 +34,8 @@ public sealed class TunnelService : IDisposable
         }
 
         var configPath = GetConfigPath();
+        // A named tunnel does not print its address, so it is read from the settings file
+        _ownAddress = File.Exists(configPath) ? HostnameFrom(File.ReadAllLines(configPath)) : null;
         var args = File.Exists(configPath)
             ? $"tunnel --config \"{configPath}\" run"
             : $"tunnel --url http://localhost:{localPort}";  // quick tunnel (temp URL)
@@ -76,6 +79,16 @@ public sealed class TunnelService : IDisposable
         if (e.Data is null || !_running || sender != _cloudflared) return;
         if (e.Data.Contains("//api.trycloudflare.com")) return;
         _log.LogDebug("[cloudflared] {Line}", e.Data);
+
+        if (_ownAddress is not null)
+        {
+            if (PublicUrl is null && e.Data.Contains("Registered tunnel connection"))
+            {
+                PublicUrl = _ownAddress;
+                UrlChanged?.Invoke(this, _ownAddress);
+            }
+            return;
+        }
 
         // Parse the public URL from cloudflared quick tunnel output
         if (e.Data.Contains("trycloudflare.com") || e.Data.Contains(".cfargotunnel.com"))
@@ -126,6 +139,16 @@ public sealed class TunnelService : IDisposable
         {
             var full = Path.Combine(dir.Trim(), exe);
             if (File.Exists(full)) return full;
+        }
+        return null;
+    }
+
+    public static string? HostnameFrom(IEnumerable<string> config)
+    {
+        foreach (var line in config)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(line, @"^\s*-?\s*hostname:\s*[""']?([a-z0-9-]+(\.[a-z0-9-]+)+)[""']?\s*$");
+            if (match.Success) return "https://" + match.Groups[1].Value;
         }
         return null;
     }
