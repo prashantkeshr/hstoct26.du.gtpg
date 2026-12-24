@@ -1,0 +1,370 @@
+using DhurtaHost.Services;
+using QRCoder;
+
+namespace DhurtaHost.Tray;
+
+public sealed record LiveConnection(string Id, string Device, string Ip, DateTime Since);
+
+public sealed record AgentStatus(
+    bool RemoteAccess, bool TunnelInstalled, bool TunnelRunning, string? PublicUrl,
+    bool HasOwner, string DeviceName, string Version, string Screen,
+    bool AllowInput, bool AllowClipboard, bool StartWithWindows,
+    bool NotifyOnConnect, bool RecordHistory, int HistoryDays, int Quality,
+    IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History);
+
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory }
+
+/// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
+public sealed class MainForm : Form
+{
+    public const string WebAppUrl = "https://hostdu.hle.co.in/";
+    public static readonly int[] RetentionChoices = [7, 30, 90];
+
+    private static readonly Color Back = Color.FromArgb(15, 15, 18);
+    private static readonly Color Card = Color.FromArgb(27, 27, 31);
+    private static readonly Color Line = Color.FromArgb(46, 46, 51);
+    private static readonly Color Ink = Color.FromArgb(244, 244, 245);
+    private static readonly Color Muted = Color.FromArgb(161, 161, 170);
+    private static readonly Color Accent = Color.FromArgb(37, 99, 235);
+    private static readonly Color Good = Color.FromArgb(74, 222, 128);
+    private static readonly Color Warn = Color.FromArgb(251, 191, 36);
+
+    private const int ContentWidth = 490;
+
+    private readonly Label _state = Text("", 14f, Ink, FontStyle.Bold);
+    private readonly Label _hint = Text("", 9f, Muted);
+    private readonly TextBox _link = new()
+    {
+        ReadOnly = true, Width = ContentWidth - 100, BorderStyle = BorderStyle.FixedSingle,
+        BackColor = Card, ForeColor = Ink, Font = new Font("Consolas", 9.5f),
+    };
+    private readonly Button _copy = new() { Text = "Copy", Width = 90, Height = 28 };
+    private readonly PictureBox _qr = new()
+    {
+        Size = new Size(220, 220), SizeMode = PictureBoxSizeMode.Zoom,
+        Margin = new Padding((ContentWidth - 220) / 2, 10, 0, 4),
+    };
+    private readonly Label _qrHint = Text("Scan with your phone camera, then tap Connect.", 9f, Muted);
+    private readonly Label _account = Text("", 9.5f, Ink);
+    private readonly Label _summary = Text("", 9.5f, Ink);
+    private readonly Label _device = Text("", 9f, Muted);
+    private readonly DataGridView _live = Grid(120, ("Device", 185), ("IP address", 120), ("Since", 60));
+    private readonly DataGridView _history = Grid(250, ("Time", 110), ("Event", 100), ("Device", 170), ("IP address", 110));
+    private readonly ComboBox _quality = Choice("Smooth (faster, less detail)", "Balanced", "Sharp (more detail, slower)");
+    private readonly ComboBox _retention = Choice("7 days", "30 days", "90 days");
+    private readonly Dictionary<AgentOption, CheckBox> _options = new();
+    private readonly List<(Button Tab, Control Page)> _pages = new();
+    private string? _qrFor, _liveShown, _historyShown;
+    private bool _applying;
+
+    public event Action<AgentOption, bool>? OptionChanged;
+    public event Action<int>? QualityChanged;
+    public event Action<int>? RetentionChanged;
+    public event Action<string>? DisconnectRequested;
+    public event Action? SignOutAllRequested;
+    public event Action? ClearHistoryRequested;
+
+    public static Icon AppIcon(Size size)
+    {
+        using var stream = typeof(MainForm).Assembly.GetManifestResourceStream("DhurtaHost.icon.ico")!;
+        return new Icon(stream, size);
+    }
+
+    public MainForm()
+    {
+        SuspendLayout();
+        base.Text = "Dhurta Host";
+        Icon = AppIcon(new Size(48, 48));
+        AutoScaleDimensions = new SizeF(96f, 96f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        BackColor = Back;
+        ForeColor = Ink;
+        Font = new Font("Segoe UI", 9.5f);
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(ContentWidth + 60, 700);
+
+        var tabs = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(17, 10, 0, 0), WrapContents = false };
+        var host = new Panel { Dock = DockStyle.Fill };
+        foreach (var (name, page) in new[] { ("Connect", ConnectPage()), ("Devices", DevicesPage()), ("Settings", SettingsPage()) })
+        {
+            var tab = new Button { Text = name, Width = 110, Height = 30, Margin = new Padding(3, 0, 3, 0) };
+            Style(tab, Card);
+            var scroller = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            scroller.Controls.Add(page);
+            tab.Click += (_, _) => ShowPage(tab);
+            tabs.Controls.Add(tab);
+            host.Controls.Add(scroller);
+            _pages.Add((tab, scroller));
+        }
+
+        Controls.Add(host);
+        Controls.Add(tabs);
+        ShowPage(_pages[0].Tab);
+        ResumeLayout(true);
+    }
+
+    public void SelectPage(int index) => ShowPage(_pages[index].Tab);
+
+    private void ShowPage(Button selected)
+    {
+        foreach (var (tab, page) in _pages)
+        {
+            page.Visible = tab == selected;
+            tab.BackColor = tab == selected ? Accent : Card;
+        }
+    }
+
+    private Control ConnectPage()
+    {
+        var page = Page();
+        Style(_copy, Accent);
+        _copy.EnabledChanged += (_, _) => _copy.BackColor = _copy.Enabled ? Accent : Card;
+        _copy.Click += (_, _) => CopyLink();
+        var linkRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
+        _link.Margin = new Padding(0, 3, 10, 0);
+        _copy.Margin = Padding.Empty;
+        linkRow.Controls.Add(_link);
+        linkRow.Controls.Add(_copy);
+
+        var open = ActionButton("Open web app", Accent);
+        open.Click += (_, _) => Launch(WebAppUrl);
+
+        page.Controls.AddRange([_state, _hint, linkRow, _qr, _qrHint, Heading("Status"), _account, _summary, _device, open,
+            Text("Closing this window keeps Dhurta Host in the tray.", 8.5f, Muted)]);
+        return page;
+    }
+
+    private Control DevicesPage()
+    {
+        var page = Page();
+        _live.Columns.Add(new DataGridViewButtonColumn
+        {
+            Text = "Disconnect", UseColumnTextForButtonValue = true, FillWeight = 105, FlatStyle = FlatStyle.Flat,
+        });
+        _live.CellContentClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && _live.Columns[e.ColumnIndex] is DataGridViewButtonColumn
+                && _live.Rows[e.RowIndex].Tag is string id)
+                DisconnectRequested?.Invoke(id);
+        };
+
+        var signOut = ActionButton("Sign out all devices", Card);
+        signOut.Click += (_, _) =>
+        {
+            if (Confirm("Sign out every device? Each one must sign in again. Access keys stay valid."))
+                SignOutAllRequested?.Invoke();
+        };
+        var clear = ActionButton("Clear history", Card);
+        clear.Click += (_, _) =>
+        {
+            if (Confirm("Delete the whole connection history?")) ClearHistoryRequested?.Invoke();
+        };
+
+        page.Controls.AddRange([Heading("Connected now"), _live, signOut, Heading("History"), _history, clear,
+            Text("The IP address is the one the internet sees, not the phone's address on your Wi-Fi. Hover a cell to see it in full. A device that holds an access key can sign in again until you revoke the key in the web app.", 8.5f, Muted)]);
+        return page;
+    }
+
+    private Control SettingsPage()
+    {
+        var page = Page();
+        _quality.SelectedIndexChanged += (_, _) => { if (!_applying) QualityChanged?.Invoke(_quality.SelectedIndex); };
+        _retention.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_applying) RetentionChanged?.Invoke(RetentionChoices[_retention.SelectedIndex]);
+        };
+        var data = ActionButton("Open data folder", Card);
+        data.Click += (_, _) => Launch(DatabaseService.DataDirectory);
+
+        page.Controls.AddRange([
+            Heading("Access"),
+            Option(AgentOption.RemoteAccess, "Remote access over the internet"),
+            Option(AgentOption.AllowInput, "Allow mouse and keyboard control (off = view only)"),
+            Option(AgentOption.AllowClipboard, "Allow clipboard sharing"),
+            Heading("Picture quality"), _quality,
+            Heading("Privacy"),
+            Option(AgentOption.NotifyOnConnect, "Notify me when a device connects"),
+            Option(AgentOption.RecordHistory, "Record connection history"),
+            Text("Keep history for", 9.5f, Ink), _retention,
+            Text("Stored only on this PC: your account (password as a hash), access keys (as hashes), sessions and history. Clipboard text and screen pictures are not saved.", 8.5f, Muted),
+            data,
+            Heading("General"),
+            Option(AgentOption.StartWithWindows, "Start with Windows"),
+        ]);
+        return page;
+    }
+
+    public void Apply(AgentStatus s)
+    {
+        _applying = true;
+        var url = s.RemoteAccess ? s.PublicUrl : null;
+
+        (_state.Text, _state.ForeColor, _hint.Text) =
+            !s.RemoteAccess ? ("Remote access is off", Muted, "Nobody can connect over the internet.")
+            : !s.TunnelInstalled ? ("Tunnel tool missing", Warn, "Install cloudflared, then restart Dhurta Host.")
+            : url is not null ? ("Online", Good, "Keep this link private. It changes on every restart.")
+            : s.TunnelRunning ? ("Connecting…", Warn, "Waiting for your link.")
+            : ("Tunnel stopped", Warn, "Turn remote access off and on to retry.");
+
+        _link.Text = url ?? "";
+        _copy.Enabled = url is not null;
+        _qr.Visible = _qrHint.Visible = url is not null;
+        if (url is not null && url != _qrFor) ShowQr(url);
+
+        _account.Text = s.HasOwner ? "Account: created" : "Account: none yet. Create it now, anyone with the link can.";
+        _account.ForeColor = s.HasOwner ? Ink : Warn;
+        _summary.Text = $"Connected devices: {s.Connections.Count}";
+        _summary.ForeColor = s.Connections.Count > 0 ? Good : Ink;
+        _device.Text = $"{s.DeviceName}  ·  {s.Screen}  ·  version {s.Version}";
+        _pages[1].Tab.Text = s.Connections.Count > 0 ? $"Devices ({s.Connections.Count})" : "Devices";
+
+        // Grids are rebuilt only on change so scrolling and clicks are not interrupted
+        Fill(_live, ref _liveShown, s.Connections.Select(c =>
+            (Tag: c.Id, Cells: new object[] { c.Device, c.Ip, c.Since.ToString("HH:mm") })));
+        Fill(_history, ref _historyShown, s.History.Select(h =>
+            (Tag: "", Cells: new object[] { h.At.ToString("dd MMM HH:mm"), h.Event, h.Device, h.Ip })));
+
+        Set(AgentOption.RemoteAccess, s.RemoteAccess);
+        Set(AgentOption.AllowInput, s.AllowInput);
+        Set(AgentOption.AllowClipboard, s.AllowClipboard);
+        Set(AgentOption.StartWithWindows, s.StartWithWindows);
+        Set(AgentOption.NotifyOnConnect, s.NotifyOnConnect);
+        Set(AgentOption.RecordHistory, s.RecordHistory);
+        if (!_quality.DroppedDown) _quality.SelectedIndex = s.Quality;
+        if (!_retention.DroppedDown) _retention.SelectedIndex = Math.Max(0, Array.IndexOf(RetentionChoices, s.HistoryDays));
+        _applying = false;
+    }
+
+    public void CopyLink()
+    {
+        if (_link.Text.Length == 0) return;
+        try
+        {
+            Clipboard.SetText(_link.Text);
+            _copy.Text = "Copied";
+            var timer = new System.Windows.Forms.Timer { Interval = 1500 };
+            timer.Tick += (_, _) => { _copy.Text = "Copy"; timer.Dispose(); };
+            timer.Start();
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            _copy.Text = "Try again";
+        }
+    }
+
+    // The link travels in the #fragment, which browsers never send to the web server
+    private void ShowQr(string url)
+    {
+        using var generator = new QRCodeGenerator();
+        using var data = generator.CreateQrCode(
+            $"{WebAppUrl}#host={Uri.EscapeDataString(url)}", QRCodeGenerator.ECCLevel.M);
+        using var stream = new MemoryStream(new PngByteQRCode(data).GetGraphic(8));
+        using var image = Image.FromStream(stream);
+        _qr.Image?.Dispose();
+        _qr.Image = new Bitmap(image);
+        _qrFor = url;
+    }
+
+    private static void Fill(DataGridView grid, ref string? shown, IEnumerable<(string Tag, object[] Cells)> rows)
+    {
+        var list = rows.ToList();
+        var signature = string.Join("\n", list.Select(r => r.Tag + "|" + string.Join("|", r.Cells)));
+        if (signature == shown) return;
+        shown = signature;
+        grid.Rows.Clear();
+        foreach (var (tag, cells) in list) grid.Rows[grid.Rows.Add(cells)].Tag = tag;
+        grid.ClearSelection();
+    }
+
+    private void Set(AgentOption option, bool value) => _options[option].Checked = value;
+
+    private CheckBox Option(AgentOption option, string label)
+    {
+        var box = new CheckBox { Text = label, AutoSize = true, ForeColor = Ink, Margin = new Padding(0, 3, 0, 3) };
+        box.CheckedChanged += (_, _) => { if (!_applying) OptionChanged?.Invoke(option, box.Checked); };
+        _options[option] = box;
+        return box;
+    }
+
+    private bool Confirm(string question) =>
+        MessageBox.Show(this, question, "Dhurta Host", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+
+    private static void Launch(string target) => System.Diagnostics.Process.Start(
+        new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true });
+
+    private static FlowLayoutPanel Page() => new()
+    {
+        FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
+        Padding = new Padding(20, 8, 0, 16),
+    };
+
+    private static DataGridView Grid(int height, params (string Title, int Width)[] columns)
+    {
+        var grid = new DataGridView
+        {
+            Width = ContentWidth, Height = height, ReadOnly = true, RowHeadersVisible = false,
+            AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
+            SelectionMode = DataGridViewSelectionMode.FullRowSelect, BorderStyle = BorderStyle.None,
+            BackgroundColor = Card, GridColor = Line, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, EnableHeadersVisualStyles = false,
+            ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
+            CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+        };
+        grid.DefaultCellStyle = new DataGridViewCellStyle
+        {
+            BackColor = Card, ForeColor = Ink, SelectionBackColor = Line, SelectionForeColor = Ink,
+        };
+        grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+        {
+            BackColor = Line, ForeColor = Muted, SelectionBackColor = Line,
+        };
+        foreach (var (title, width) in columns)
+            grid.Columns.Add(new DataGridViewTextBoxColumn
+            {
+                HeaderText = title, FillWeight = width, SortMode = DataGridViewColumnSortMode.NotSortable,
+            });
+        return grid;
+    }
+
+    private static ComboBox Choice(params string[] items)
+    {
+        var box = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, FlatStyle = FlatStyle.Flat,
+            BackColor = Card, ForeColor = Ink,
+        };
+        box.Items.AddRange(items);
+        return box;
+    }
+
+    private static Button ActionButton(string text, Color color)
+    {
+        var button = new Button { Text = text, Width = ContentWidth, Height = 32, Margin = new Padding(0, 10, 0, 0) };
+        Style(button, color);
+        return button;
+    }
+
+    private static Label Text(string text, float size, Color color, FontStyle style = FontStyle.Regular) => new()
+    {
+        Text = text, AutoSize = true, MaximumSize = new Size(ContentWidth, 0),
+        ForeColor = color, Font = new Font("Segoe UI", size, style), Margin = new Padding(0, 2, 0, 2),
+    };
+
+    private static Label Heading(string text)
+    {
+        var label = Text(text.ToUpperInvariant(), 8.5f, Muted, FontStyle.Bold);
+        label.Margin = new Padding(0, 14, 0, 4);
+        return label;
+    }
+
+    private static void Style(Button b, Color color)
+    {
+        b.FlatStyle = FlatStyle.Flat;
+        b.FlatAppearance.BorderSize = 0;
+        b.BackColor = color;
+        b.ForeColor = Color.White;
+        b.Cursor = Cursors.Hand;
+    }
+}

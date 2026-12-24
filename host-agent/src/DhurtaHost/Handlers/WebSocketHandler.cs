@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using DhurtaHost.Protocols;
 using DhurtaHost.Services;
+using DhurtaHost.Tray;
 
 namespace DhurtaHost.Handlers;
 
@@ -20,15 +21,19 @@ public sealed class WebSocketHandler
     private readonly InputService _input;
     private readonly WebRtcService _webRtc;
     private readonly ClipboardService _clipboard;
+    private readonly AgentSettings _settings;
     private readonly ILogger<WebSocketHandler> _log;
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, WebSocket>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (WebSocket Socket, string SessionId, LiveConnection Info)>
         _connected = new();
+    private readonly AccessLog _accessLog;
+
+    public event Action<LiveConnection>? DeviceConnected;
 
     public WebSocketHandler(
         AuthService auth, DatabaseService db, RateLimiterService limiter,
         ScreenCaptureService capture, InputService input, WebRtcService webRtc,
-        ClipboardService clipboard, ILogger<WebSocketHandler> log)
+        ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, ILogger<WebSocketHandler> log)
     {
         _auth = auth;
         _db = db;
@@ -37,12 +42,31 @@ public sealed class WebSocketHandler
         _input = input;
         _webRtc = webRtc;
         _clipboard = clipboard;
+        _settings = settings;
+        _accessLog = accessLog;
         _log = log;
     }
 
-    public async Task HandleAsync(WebSocket ws, CancellationToken ct)
+    public IReadOnlyList<LiveConnection> Connections =>
+        _connected.Values.Select(c => c.Info).OrderBy(c => c.Since).ToList();
+
+    public void DisconnectAll()
+    {
+        foreach (var c in _connected.Values) c.Socket.Abort();
+    }
+
+    // Revoking the session stops the browser from reconnecting by itself
+    public void Disconnect(string connectionId)
+    {
+        if (!_connected.TryGetValue(connectionId, out var c)) return;
+        _db.RevokeSession(c.SessionId);
+        c.Socket.Abort();
+    }
+
+    public async Task HandleAsync(WebSocket ws, ClientInfo client, CancellationToken ct)
     {
         string? sessionId = null;
+        var connectionId = Guid.NewGuid().ToString("N");
         WebRtcSession? session = null;
 
         try
@@ -100,7 +124,11 @@ public sealed class WebSocketHandler
             await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h), ct);
 
-            _connected.TryAdd(sessionId, ws);
+            var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now);
+            _connected[connectionId] = (ws, sessionId, info);
+            _accessLog.Add("Connected", client);
+            DeviceConnected?.Invoke(info);
+            _capture.ForceNextFrame();
             _log.LogInformation("WebSocket session authenticated: {SessionId}", sessionId);
 
             // ── Step 4: create WebRTC session and send offer ───────────────
@@ -160,7 +188,7 @@ public sealed class WebSocketHandler
         finally
         {
             session?.Dispose();
-            if (sessionId is not null) _connected.TryRemove(sessionId, out _);
+            if (_connected.TryRemove(connectionId, out _)) _accessLog.Add("Disconnected", client);
             if (ws.State != WebSocketState.Closed && ws.State != WebSocketState.Aborted)
             {
                 try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None); }
@@ -232,6 +260,13 @@ public sealed class WebSocketHandler
         WebSocket ws, ClientMessage msg, string sessionId,
         WebRtcSession? session, CancellationToken ct)
     {
+        // Preferences set in the desktop window
+        if (!_settings.AllowInput && msg.Type is ClientMessageType.MouseMove or ClientMessageType.MouseButton
+                or ClientMessageType.MouseScroll or ClientMessageType.KeyDown or ClientMessageType.KeyUp)
+            return;
+        if (!_settings.AllowClipboard && msg.Type is ClientMessageType.ClipboardGet or ClientMessageType.ClipboardSet)
+            return;
+
         switch (msg.Type)
         {
             case ClientMessageType.Ping:

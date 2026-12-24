@@ -1,0 +1,94 @@
+using Microsoft.Win32;
+
+namespace DhurtaHost.Services;
+
+/// <summary>User preferences, cached in memory and persisted in the config table.</summary>
+public sealed class AgentSettings
+{
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunValue = "DhurtaHost";
+
+    private readonly DatabaseService _db;
+    private volatile bool _remoteAccess = true;
+    private volatile bool _allowInput = true;
+    private volatile bool _allowClipboard = true;
+    private volatile bool _notifyOnConnect = true;
+    private volatile bool _recordHistory = true;
+    private volatile int _historyDays = 30;
+    private volatile int _quality = 1;
+
+    public AgentSettings(DatabaseService db) => _db = db;
+
+    public void Load()
+    {
+        _remoteAccess = _db.GetConfig("remote_access") != "0";
+        _allowInput = _db.GetConfig("allow_input") != "0";
+        _allowClipboard = _db.GetConfig("allow_clipboard") != "0";
+        _notifyOnConnect = _db.GetConfig("notify_on_connect") != "0";
+        _recordHistory = _db.GetConfig("record_history") != "0";
+        if (int.TryParse(_db.GetConfig("history_days"), out var days)) _historyDays = Math.Clamp(days, 1, 365);
+        if (int.TryParse(_db.GetConfig("quality"), out var quality)) _quality = Math.Clamp(quality, 0, 2);
+    }
+
+    public bool RemoteAccess
+    {
+        get => _remoteAccess;
+        set { _remoteAccess = value; Save("remote_access", value); }
+    }
+
+    public bool AllowInput
+    {
+        get => _allowInput;
+        set { _allowInput = value; Save("allow_input", value); }
+    }
+
+    public bool AllowClipboard
+    {
+        get => _allowClipboard;
+        set { _allowClipboard = value; Save("allow_clipboard", value); }
+    }
+
+    public bool NotifyOnConnect
+    {
+        get => _notifyOnConnect;
+        set { _notifyOnConnect = value; Save("notify_on_connect", value); }
+    }
+
+    public bool RecordHistory
+    {
+        get => _recordHistory;
+        set { _recordHistory = value; Save("record_history", value); }
+    }
+
+    public int HistoryDays
+    {
+        get => _historyDays;
+        set { _historyDays = value; _db.SetConfig("history_days", value.ToString()); }
+    }
+
+    /// <summary>0 smooth, 1 balanced, 2 sharp.</summary>
+    public int Quality
+    {
+        get => _quality;
+        set { _quality = value; _db.SetConfig("quality", value.ToString()); }
+    }
+
+    public (int Fps, int Jpeg) CaptureProfile => _quality switch { 0 => (20, 50), 2 => (10, 85), _ => (15, 70) };
+
+    public bool StartWithWindows
+    {
+        get
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            return key?.GetValue(RunValue) is not null;
+        }
+        set
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (value) key.SetValue(RunValue, $"\"{Environment.ProcessPath}\" --tray");
+            else key.DeleteValue(RunValue, throwOnMissingValue: false);
+        }
+    }
+
+    private void Save(string name, bool value) => _db.SetConfig(name, value ? "1" : "0");
+}

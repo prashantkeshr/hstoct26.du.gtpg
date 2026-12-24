@@ -32,6 +32,7 @@ ArchitecturesInstallIn64BitMode=x64os
 ArchitecturesAllowed=x64os
 MinVersion=10.0.19041
 UninstallDisplayIcon={app}\{#MyAppExeName}
+SetupIconFile=..\host-agent\src\DhurtaHost\Resources\icon.ico
 UninstallDisplayName={#MyAppName}
 VersionInfoVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
@@ -61,7 +62,7 @@ Name: "{group}\Uninstall {#MyAppName}";   Filename: "{uninstallexe}"
 ; HKCU run key — starts the tray agent with Windows (no admin required at login time)
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
   ValueType: string; ValueName: "DhurtaHost"; \
-  ValueData: """{app}\{#MyAppExeName}"""; \
+  ValueData: """{app}\{#MyAppExeName}"" --tray"; \
   Flags: uninsdeletevalue; Tasks: startup
 
 [Run]

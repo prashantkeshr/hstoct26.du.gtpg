@@ -55,10 +55,10 @@ jobs:
             ## Installation
 
             1. Download `DhurtaHost-Setup-v*.exe` and run it.
-            2. Start the installed **Dhurta Host** (tray icon appears).
-            3. Copy the Cloudflare Tunnel URL from the tray tooltip.
-            4. Open `https://hostdu.hle.co.in/` in a browser, enter the tunnel URL, and sign in.
+            2. Start **Dhurta Host**. Its window shows your link and a QR code.
+            3. Scan the QR code with your phone, or press Copy to copy the link.
+            4. Open `https://hostdu.hle.co.in/`, connect to that link, and sign in.
 
             ## Requirements
             - Windows 10 version 1903 (build 19041) or later, 64-bit
-            - No port forwarding required — Cloudflare Tunnel handles the connection
+            - No port forwarding required. Internet access needs `cloudflared` installed: `winget install Cloudflare.cloudflared`

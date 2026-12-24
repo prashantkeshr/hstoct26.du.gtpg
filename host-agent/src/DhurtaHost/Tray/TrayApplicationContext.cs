@@ -1,3 +1,4 @@
+using DhurtaHost.Handlers;
 using DhurtaHost.Services;
 
 namespace DhurtaHost.Tray;
@@ -6,89 +7,166 @@ public sealed class TrayApplicationContext : ApplicationContext
 {
     private readonly NotifyIcon _tray;
     private readonly TunnelService _tunnel;
-    private readonly IHost _host;
+    private readonly AgentSettings _settings;
+    private readonly DatabaseService _db;
+    private readonly DeviceService _device;
+    private readonly ScreenCaptureService _capture;
+    private readonly WebSocketHandler _sessions;
+    private readonly AccessLog _accessLog;
     private readonly CancellationTokenSource _cts;
+    private readonly MainForm _form = new();
+    private readonly System.Windows.Forms.Timer _refresh = new() { Interval = 1000 };
+    private readonly bool _tunnelInstalled = TunnelService.IsInstalled;
+    private readonly RegisteredWaitHandle _showWait;
+    private string? _announcedUrl;
+    private bool _hasOwner;
+    private bool _exiting;
 
-    public TrayApplicationContext(IHost host, IServiceProvider services, CancellationTokenSource cts)
+    public TrayApplicationContext(
+        IServiceProvider services, CancellationTokenSource cts, EventWaitHandle showSignal, bool startHidden)
     {
-        _host = host;
         _cts = cts;
         _tunnel = services.GetRequiredService<TunnelService>();
+        _settings = services.GetRequiredService<AgentSettings>();
+        _db = services.GetRequiredService<DatabaseService>();
+        _device = services.GetRequiredService<DeviceService>();
+        _capture = services.GetRequiredService<ScreenCaptureService>();
+        _sessions = services.GetRequiredService<WebSocketHandler>();
+        _accessLog = services.GetRequiredService<AccessLog>();
 
         _tray = new NotifyIcon
         {
-            Icon = LoadIcon(),
-            Text = "Dhurta Host — Starting...",
+            Icon = Tray.MainForm.AppIcon(SystemInformation.SmallIconSize),
+            Text = "Dhurta Host",
             Visible = true,
             ContextMenuStrip = BuildMenu(),
         };
+        _tray.DoubleClick += (_, _) => ShowWindow();
+        _tray.BalloonTipClicked += (_, _) => ShowWindow();
 
-        _tunnel.UrlChanged += (_, url) =>
+        _form.OptionChanged += OnOptionChanged;
+        _form.FormClosing += (_, e) =>
         {
-            _tray.Text = $"Dhurta Host — {TruncateUrl(url)}";
-            _tray.BalloonTipTitle = "Dhurta Host";
-            _tray.BalloonTipText = $"Tunnel active: {url}";
-            _tray.ShowBalloonTip(3000);
+            if (_exiting || e.CloseReason != CloseReason.UserClosing) return;
+            e.Cancel = true;
+            _form.Hide();
         };
+        _ = _form.Handle; // needed so other threads can BeginInvoke while hidden
 
-        if (_tunnel.PublicUrl is not null)
-            _tray.Text = $"Dhurta Host — {TruncateUrl(_tunnel.PublicUrl)}";
-        else
-            _tray.Text = "Dhurta Host — Online";
+        _form.QualityChanged += quality =>
+        {
+            _settings.Quality = quality;
+            var (fps, jpeg) = _settings.CaptureProfile;
+            _capture.Restart(fps, jpeg);
+        };
+        _form.RetentionChanged += days => { _settings.HistoryDays = days; _accessLog.Prune(); Refresh(); };
+        _form.DisconnectRequested += id => { _sessions.Disconnect(id); Refresh(); };
+        _form.ClearHistoryRequested += () => { _accessLog.Clear(); Refresh(); };
+        _form.SignOutAllRequested += () =>
+        {
+            var owner = _db.GetOwner();
+            if (owner is not null) _db.RevokeAllUserSessions(owner.Id);
+            _sessions.DisconnectAll();
+            Refresh();
+        };
+        _sessions.DeviceConnected += info => _form.BeginInvoke(() =>
+        {
+            if (_settings.NotifyOnConnect)
+                _tray.ShowBalloonTip(4000, "Device connected", $"{info.Device} ({info.Ip})", ToolTipIcon.Info);
+        });
+
+        // A second launch asks this instance to show its window
+        _showWait = ThreadPool.RegisterWaitForSingleObject(
+            showSignal, (_, _) => _form.BeginInvoke(ShowWindow), null, Timeout.Infinite, executeOnlyOnce: false);
+
+        _refresh.Tick += (_, _) => Refresh();
+        _refresh.Start();
+        Refresh();
+
+        if (!startHidden) ShowWindow();
+    }
+
+    private void ShowWindow()
+    {
+        _form.Show();
+        _form.WindowState = FormWindowState.Normal;
+        _form.Activate();
+    }
+
+    private void Refresh()
+    {
+        // Once an owner exists it stays, so stop querying the database
+        if (!_hasOwner) _hasOwner = _db.HasOwner();
+
+        var url = _settings.RemoteAccess ? _tunnel.PublicUrl : null;
+        if (url is not null && url != _announcedUrl)
+        {
+            _announcedUrl = url;
+            _tray.ShowBalloonTip(3000, "Dhurta Host", "Online. Click to see your link and QR code.", ToolTipIcon.Info);
+        }
+        _tray.Text = !_settings.RemoteAccess ? "Dhurta Host: remote access off"
+            : url is null ? "Dhurta Host: not online yet"
+            : "Dhurta Host: online";
+
+        _form.Apply(new AgentStatus(
+            _settings.RemoteAccess, _tunnelInstalled, _tunnel.IsRunning, _tunnel.PublicUrl,
+            _hasOwner, _device.Self.Name, _device.Self.AgentVersion,
+            _capture.ScreenWidth > 0 ? $"{_capture.ScreenWidth}×{_capture.ScreenHeight}" : "screen starting",
+            _settings.AllowInput, _settings.AllowClipboard, _settings.StartWithWindows,
+            _settings.NotifyOnConnect, _settings.RecordHistory, _settings.HistoryDays, _settings.Quality,
+            _sessions.Connections, _accessLog.Recent()));
+    }
+
+    private void OnOptionChanged(AgentOption option, bool value)
+    {
+        switch (option)
+        {
+            case AgentOption.RemoteAccess:
+                _settings.RemoteAccess = value;
+                if (value) _tunnel.Start();
+                else
+                {
+                    _tunnel.Stop();
+                    _sessions.DisconnectAll();
+                }
+                break;
+            case AgentOption.AllowInput: _settings.AllowInput = value; break;
+            case AgentOption.AllowClipboard: _settings.AllowClipboard = value; break;
+            case AgentOption.StartWithWindows: _settings.StartWithWindows = value; break;
+            case AgentOption.NotifyOnConnect: _settings.NotifyOnConnect = value; break;
+            case AgentOption.RecordHistory: _settings.RecordHistory = value; break;
+        }
+        Refresh();
     }
 
     private ContextMenuStrip BuildMenu()
     {
         var menu = new ContextMenuStrip();
-
-        var statusItem = new ToolStripMenuItem("Dhurta Host") { Enabled = false };
-        menu.Items.Add(statusItem);
+        menu.Items.Add("Open Dhurta Host", null, (_, _) => ShowWindow());
+        menu.Items.Add("Copy link", null, (_, _) => _form.CopyLink());
         menu.Items.Add(new ToolStripSeparator());
-
-        var urlItem = new ToolStripMenuItem("Copy tunnel URL");
-        urlItem.Click += (_, _) =>
-        {
-            if (_tunnel.PublicUrl is not null)
-                Clipboard.SetText(_tunnel.PublicUrl);
-        };
-        menu.Items.Add(urlItem);
-
-        menu.Items.Add(new ToolStripSeparator());
-
-        var exitItem = new ToolStripMenuItem("Exit Dhurta Host");
-        exitItem.Click += (_, _) => ExitGracefully();
-        menu.Items.Add(exitItem);
-
+        menu.Items.Add("Exit Dhurta Host", null, (_, _) => ExitGracefully());
         return menu;
     }
 
     private void ExitGracefully()
     {
+        _exiting = true;
+        _refresh.Stop();
         _tray.Visible = false;
         _cts.Cancel();
         Application.Exit();
     }
 
-    private static Icon LoadIcon()
-    {
-        // Use a built-in Windows icon as fallback when no custom icon is embedded
-        try
-        {
-            var iconPath = Path.Combine(AppContext.BaseDirectory, "Resources", "icon.ico");
-            if (File.Exists(iconPath))
-                return new Icon(iconPath);
-        }
-        catch { /* fall through to default */ }
-
-        return SystemIcons.Application;
-    }
-
-    private static string TruncateUrl(string url) =>
-        url.Length > 40 ? url[..37] + "..." : url;
-
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _tray.Dispose();
+        if (disposing)
+        {
+            _showWait.Unregister(null);
+            _refresh.Dispose();
+            _form.Dispose();
+            _tray.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

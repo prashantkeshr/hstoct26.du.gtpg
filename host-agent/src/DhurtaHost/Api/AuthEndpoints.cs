@@ -37,7 +37,7 @@ public static class AuthEndpoints
 
         // ── Login ─────────────────────────────────────────────────────────
         group.MapPost("/login", async (LoginRequest req, DatabaseService db,
-            AuthService auth, DeviceService device, RateLimiterService limiter, HttpContext ctx) =>
+            AuthService auth, DeviceService device, RateLimiterService limiter, AccessLog log, HttpContext ctx) =>
         {
             var ip = GetClientIp(ctx);
 
@@ -45,15 +45,16 @@ public static class AuthEndpoints
                 return Results.StatusCode(429);
 
             if (string.IsNullOrEmpty(req.Username) || string.IsNullOrEmpty(req.Password))
-                return AuthFailure(limiter, ip);
+                return AuthFailure(limiter, ip, log, ctx);
 
             var user = db.GetUserByUsername(req.Username.Trim().ToLowerInvariant());
             if (user is null || !auth.VerifyPassword(req.Password, user.PasswordHash))
-                return AuthFailure(limiter, ip);
+                return AuthFailure(limiter, ip, log, ctx);
 
             var (accessToken, refreshToken, session) =
                 auth.IssueTokens(user, device.Self.Id, ip);
             db.InsertSession(session);
+            log.Add("Signed in", ClientInfo.From(ctx));
 
             return Results.Ok(new
             {
@@ -66,7 +67,7 @@ public static class AuthEndpoints
 
         // ── Login with access key ─────────────────────────────────────────
         group.MapPost("/login-key", async (AccessKeyLoginRequest req, DatabaseService db,
-            AuthService auth, DeviceService device, RateLimiterService limiter, HttpContext ctx) =>
+            AuthService auth, DeviceService device, RateLimiterService limiter, AccessLog log, HttpContext ctx) =>
         {
             var ip = GetClientIp(ctx);
 
@@ -74,7 +75,7 @@ public static class AuthEndpoints
                 return Results.StatusCode(429);
 
             if (string.IsNullOrEmpty(req.Key))
-                return AuthFailure(limiter, ip);
+                return AuthFailure(limiter, ip, log, ctx);
 
             var activeKeys = db.GetActiveAccessKeys(device.Self.Id);
             AccessKey? matchedKey = null;
@@ -89,7 +90,7 @@ public static class AuthEndpoints
             }
 
             if (matchedKey is null)
-                return AuthFailure(limiter, ip);
+                return AuthFailure(limiter, ip, log, ctx);
 
             db.TouchAccessKey(matchedKey.Id);
 
@@ -102,6 +103,7 @@ public static class AuthEndpoints
             var (accessToken, refreshToken, session) =
                 auth.IssueTokens(owner, device.Self.Id, ip);
             db.InsertSession(session);
+            log.Add("Signed in", ClientInfo.From(ctx));
 
             return Results.Ok(new
             {
@@ -214,8 +216,9 @@ public static class AuthEndpoints
 
     // ── Helpers ───────────────────────────────────────────────────────────
 
-    private static IResult AuthFailure(RateLimiterService limiter, string ip)
+    private static IResult AuthFailure(RateLimiterService limiter, string ip, AccessLog log, HttpContext ctx)
     {
+        log.Add("Sign-in failed", ClientInfo.From(ctx));
         limiter.RecordAuthFailure(ip);
         return Results.Unauthorized();
     }

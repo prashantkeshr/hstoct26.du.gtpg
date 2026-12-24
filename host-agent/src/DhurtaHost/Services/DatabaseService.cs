@@ -8,11 +8,13 @@ public sealed class DatabaseService : IDisposable
 {
     private readonly SqliteConnection _conn;
 
+    // DHURTA_DATA_DIR lets a test run keep away from the real account and history
+    public static string DataDirectory => Environment.GetEnvironmentVariable("DHURTA_DATA_DIR") ?? Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DhurtaHost");
+
     public DatabaseService(IConfiguration cfg)
     {
-        var dataDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "DhurtaHost");
+        var dataDir = DataDirectory;
         Directory.CreateDirectory(dataDir);
 
         var dbPath = Path.Combine(dataDir, "dhurta.db");

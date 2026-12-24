@@ -7,6 +7,8 @@ using DhurtaHost.Tray;
 
 public partial class Program
 {
+    private const string ShowSignalName = "Local\\DhurtaHostShowWindow";
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -24,6 +26,12 @@ public partial class Program
         using var mutex = new Mutex(true, "Global\\DhurtaHostSingleInstance", out bool isNewInstance);
         if (!isNewInstance)
         {
+            if (EventWaitHandle.TryOpenExisting(ShowSignalName, out var running))
+            {
+                running.Set();
+                running.Dispose();
+                return;
+            }
             MessageBox.Show(
                 "Dhurta Host is already running." + Environment.NewLine +
                 "Look for its icon in the system tray (notification area, bottom-right of your taskbar).",
@@ -37,25 +45,28 @@ public partial class Program
         {
             var cts = new CancellationTokenSource();
 
-            var host = BuildWebHost(args);
+            var host = BuildWebHost(args.Where(a => a != "--tray").ToArray());
 
             host.Services.GetRequiredService<DatabaseService>().Initialize();
             var auth = host.Services.GetRequiredService<AuthService>();
             auth.Initialize();
             host.Services.GetRequiredService<DeviceService>().Initialize();
+            var settings = host.Services.GetRequiredService<AgentSettings>();
+            settings.Load();
 
             var capture = host.Services.GetRequiredService<ScreenCaptureService>();
-            var config = host.Services.GetRequiredService<IConfiguration>();
-            capture.Configure(
-                fps: config.GetValue("Capture:Fps", 15),
-                jpegQuality: config.GetValue("Capture:JpegQuality", 70));
+            var (fps, jpegQuality) = settings.CaptureProfile;
+            capture.Configure(fps, jpegQuality);
             capture.Start();
+            host.Services.GetRequiredService<AccessLog>().Prune();
 
             host.StartAsync(cts.Token).GetAwaiter().GetResult();
 
-            host.Services.GetRequiredService<TunnelService>().Start();
+            if (settings.RemoteAccess) host.Services.GetRequiredService<TunnelService>().Start();
 
-            Application.Run(new TrayApplicationContext(host, host.Services, cts));
+            using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ShowSignalName);
+            Application.Run(new TrayApplicationContext(
+                host.Services, cts, showSignal, startHidden: args.Contains("--tray")));
 
             cts.Cancel();
             host.Services.GetRequiredService<ScreenCaptureService>().Stop();
@@ -103,6 +114,8 @@ public partial class Program
         builder.Services.AddSingleton<RateLimiterService>();
         builder.Services.AddSingleton<WebRtcService>();
         builder.Services.AddSingleton<ClipboardService>();
+        builder.Services.AddSingleton<AgentSettings>();
+        builder.Services.AddSingleton<AccessLog>();
         builder.Services.AddSingleton<WebSocketHandler>();
 
         builder.Services.AddCors();
@@ -156,7 +169,7 @@ public partial class Program
             var ws = await ctx.WebSockets.AcceptWebSocketAsync();
             await ctx.RequestServices
                 .GetRequiredService<WebSocketHandler>()
-                .HandleAsync(ws, ctx.RequestAborted);
+                .HandleAsync(ws, ClientInfo.From(ctx), ctx.RequestAborted);
         });
 
         app.MapGet("/api/health", () => Results.Ok(new

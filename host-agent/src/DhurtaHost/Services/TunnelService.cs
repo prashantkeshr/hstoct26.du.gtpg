@@ -12,6 +12,9 @@ public sealed class TunnelService : IDisposable
     public string? PublicUrl { get; private set; }
     public event EventHandler<string>? UrlChanged;
 
+    public bool IsRunning => _running;
+    public static bool IsInstalled => FindCloudflared() is not null;
+
     public TunnelService(ILogger<TunnelService> log, IConfiguration cfg)
     {
         _log = log;
@@ -52,21 +55,25 @@ public sealed class TunnelService : IDisposable
 
         _cloudflared.ErrorDataReceived += OnCloudflaredOutput;
         _cloudflared.OutputDataReceived += OnCloudflaredOutput;
-        _cloudflared.Exited += (_, _) =>
+        _cloudflared.Exited += (sender, _) =>
         {
+            if (sender != _cloudflared) return;
             _log.LogWarning("cloudflared process exited");
             _running = false;
+            PublicUrl = null;
         };
 
+        _running = true;
         _cloudflared.Start();
         _cloudflared.BeginOutputReadLine();
         _cloudflared.BeginErrorReadLine();
-        _running = true;
     }
 
     private void OnCloudflaredOutput(object sender, DataReceivedEventArgs e)
     {
-        if (e.Data is null) return;
+        // Ignore late output from a tunnel that has been stopped or replaced
+        if (e.Data is null || !_running || sender != _cloudflared) return;
+        if (e.Data.Contains("//api.trycloudflare.com")) return;
         _log.LogDebug("[cloudflared] {Line}", e.Data);
 
         // Parse the public URL from cloudflared quick tunnel output
@@ -89,12 +96,13 @@ public sealed class TunnelService : IDisposable
 
     public void Stop()
     {
+        _running = false;
+        PublicUrl = null;
         if (_cloudflared is { HasExited: false })
         {
             try { _cloudflared.Kill(entireProcessTree: true); }
             catch { /* already dead */ }
         }
-        _running = false;
     }
 
     private static string? FindCloudflared()

@@ -38,6 +38,16 @@ public sealed class ScreenCaptureService : IDisposable
         _jpegQuality = Math.Clamp(jpegQuality, 20, 95);
     }
 
+    public void Restart(int fps, int jpegQuality)
+    {
+        Stop();
+        Configure(fps, jpegQuality);
+        Start();
+    }
+
+    // A new viewer needs a picture even if the desktop has not changed
+    public void ForceNextFrame() => _lastFrameHash = null;
+
     public void Start()
     {
         lock (_lock)
