@@ -74,6 +74,9 @@ export default function Workspace() {
   const [cameraOpen, setCameraOpen] = useState(false)
   const [camera, setCamera] = useState<CameraState>({ on: false, cameras: [], current: 0, problem: '' })
   const [listening, setListening] = useState(true)
+  const [cameraMode, setCameraMode] = useState(() => localStorage.getItem('dh_camera_mode') ?? 'balanced')
+  // The PC says whether it waits for each picture to arrive before sending more
+  const cameraPacedRef = useRef(false)
 
   const [view, setViewState] = useState<View>(viewRef.current)
   const [keyboard, setKeyboard] = useState(false)
@@ -151,7 +154,9 @@ export default function Workspace() {
           canvas.getContext('2d')?.drawImage(picture, 0, 0)
         }
         picture.close()
-      }).catch(() => {})
+      }).catch(() => {}).finally(() => {
+        if (cameraPacedRef.current) signalingRef.current?.send({ type: 'CameraAck' })
+      })
       return
     }
     if (isVideoPacket(jpeg)) {
@@ -322,7 +327,8 @@ export default function Workspace() {
         break
 
       case ServerMessageType.Camera:
-        setCamera({ on: !!msg.on, cameras: msg.cameras ?? [], current: msg.current ?? 0, problem: '' })
+        cameraPacedRef.current = !!msg.paced
+        setCamera({ on: !!msg.on, cameras: msg.cameras ?? [], current: msg.current ?? 0, problem: '', paced: !!msg.paced })
         if (!msg.on) {
           micRef.current?.close()
           micRef.current = null
@@ -635,7 +641,13 @@ export default function Workspace() {
     micRef.current = createAudioPlayer()
     setListening(true)
     setCamera((c) => ({ ...c, problem: '' }))
-    send({ type: 'Camera', down: true, text: password, x: 0 })
+    send({ type: 'Camera', down: true, text: password, x: 0, quality: cameraMode, paced: true })
+  }
+
+  const changeCameraMode = (next: string) => {
+    setCameraMode(next)
+    localStorage.setItem('dh_camera_mode', next)
+    send({ type: 'Camera', down: true, x: camera.current, quality: next, paced: true })
   }
 
   const stopCamera = () => {
@@ -685,7 +697,8 @@ export default function Workspace() {
         onClose={() => setChat((c) => ({ ...c, open: false }))} />}
       {cameraOpen && state === 'streaming' && <CameraPanel state={camera} canvas={cameraCanvasRef} listening={listening}
         onStart={startCamera}
-        onSwitch={() => send({ type: 'Camera', down: true, x: (camera.current + 1) % camera.cameras.length })}
+        onSwitch={() => send({ type: 'Camera', down: true, x: (camera.current + 1) % camera.cameras.length, quality: cameraMode, paced: true })}
+        mode={cameraMode} onMode={changeCameraMode}
         onListen={() => { micRef.current?.setAudible(!listening); setListening(!listening) }}
         onStop={stopCamera}
         onClose={() => { if (camera.on) stopCamera(); setCameraOpen(false) }} />}

@@ -404,12 +404,13 @@ public sealed class WebSocketHandler
 
         var cameras = CameraService.Cameras();
         var index = cameras.Count == 0 ? 0 : (int)Math.Clamp(msg.X, 0, cameras.Count - 1);
-        var problem = cameras.Count == 0 ? "This PC has no camera." : _camera.Watch(feed.Picture, index);
+        var problem = cameras.Count == 0 ? "This PC has no camera." : _camera.Watch(feed.Picture, index, msg.Quality);
         if (problem is not null)
         {
             await SendTextAsync(ws, ServerMessage.Error("CAMERA", problem), ct);
             return;
         }
+        feed.Outbox.PaceCamera(msg.Paced);
         _microphone.Unsubscribe(feed.Sound); // switching cameras must not add the sound twice
         _microphone.Subscribe(feed.Sound);   // a PC without a microphone still shows the picture
         var started = !feed.Watching;
@@ -479,7 +480,22 @@ public sealed class WebSocketHandler
         private byte[]? _camera;
         private readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> _spoken = new();
         public void Camera(byte[] packet) { Interlocked.Exchange(ref _camera, packet); _wake.Release(); }
-        public byte[]? TakeCamera() => Interlocked.Exchange(ref _camera, null);
+        // A viewer that acknowledges pictures has at most two on the way, so they cannot pile up and run late
+        private const int CameraInFlight = 2;
+        private int _cameraRoom = int.MaxValue;
+        public void PaceCamera(bool paced) { Volatile.Write(ref _cameraRoom, paced ? CameraInFlight : int.MaxValue); _wake.Release(); }
+        public void CameraAck()
+        {
+            if (Volatile.Read(ref _cameraRoom) < CameraInFlight) Interlocked.Increment(ref _cameraRoom);
+            _wake.Release();
+        }
+        public byte[]? TakeCamera()
+        {
+            if (Volatile.Read(ref _cameraRoom) <= 0) return null;
+            var picture = Interlocked.Exchange(ref _camera, null);
+            if (picture is not null && Volatile.Read(ref _cameraRoom) <= CameraInFlight) Interlocked.Decrement(ref _cameraRoom);
+            return picture;
+        }
         public void Microphone(byte[] packet)
         {
             _spoken.Enqueue(packet);
@@ -552,6 +568,7 @@ public sealed class WebSocketHandler
                 if (clientMsg is null) continue;
 
                 if (clientMsg.Type == ClientMessageType.FrameAck) outbox.Ack();
+                else if (clientMsg.Type == ClientMessageType.CameraAck) outbox.CameraAck();
                 else if (clientMsg.Type == ClientMessageType.Audio)
                 {
                     // Down = start listening. Removing first avoids subscribing twice

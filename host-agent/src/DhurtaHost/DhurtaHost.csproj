@@ -10,7 +10,7 @@
     <RootNamespace>DhurtaHost</RootNamespace>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
-    <Version>0.16.0</Version>
+    <Version>0.17.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PublishTrimmed>false</PublishTrimmed>
     <!-- The lock screen helper trusts this program: nothing may be hooked into it at start -->

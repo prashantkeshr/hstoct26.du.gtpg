@@ -10,15 +10,25 @@ namespace DhurtaHost.Services;
 /// </summary>
 public sealed class CameraService : IDisposable
 {
-    private const int FramesPerSecond = 10, MaxWidth = 960;
+    // Width, pictures a second, JPEG quality. A smaller picture travels sooner
+    private sealed record Quality(int Width, int Rate, long Jpeg);
+    private static Quality Pick(string? name) => name switch
+    {
+        "fast" => new(480, 15, 45),
+        "sharp" => new(960, 10, 80),
+        _ => new(640, 12, 60),
+    };
     private readonly object _lock = new();
     private readonly ILogger<CameraService> _log;
     private Action<byte[]>? _listeners;
     private Run? _run;
 
-    private sealed class Run { public volatile bool Stop; public int Camera; }
+    private sealed class Run { public volatile bool Stop; public int Camera; public volatile Quality Quality = Pick(null); public Thread? Thread; }
 
     public CameraService(ILogger<CameraService> log) => _log = log;
+
+    // The camera is asked for a picture near the size that will be sent, not its largest
+    private static int CaptureWidth(Quality quality) => quality.Width > 640 ? 1280 : 640;
 
     public int Current { get { lock (_lock) return _run?.Camera ?? 0; } }
 
@@ -35,20 +45,23 @@ public sealed class CameraService : IDisposable
     }
 
     /// <summary>Starts watching, or moves everyone to another camera. Returns what went wrong, or null.</summary>
-    public string? Watch(Action<byte[]> listener, int camera)
+    public string? Watch(Action<byte[]> listener, int camera, string? quality = null)
     {
         lock (_lock)
         {
-            if (_run is null || _run.Camera != camera || _run.Stop)
+            if (_run is null || _run.Camera != camera || _run.Stop || CaptureWidth(_run.Quality) != CaptureWidth(Pick(quality)))
             {
-                if (_run is not null) _run.Stop = true;
-                var run = new Run { Camera = camera };
+                // The camera must be free before it can be opened again at another size
+                if (_run is not null) { _run.Stop = true; _run.Thread?.Join(3000); }
+                var run = new Run { Camera = camera, Quality = Pick(quality) };
                 var ready = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                new Thread(() => Capture(run, ready)) { IsBackground = true, Name = "camera" }.Start();
+                run.Thread = new Thread(() => Capture(run, ready)) { IsBackground = true, Name = "camera" };
+                run.Thread.Start();
                 var problem = ready.Task.Wait(8000) ? ready.Task.Result : "The camera did not answer.";
                 if (problem is not null) { run.Stop = true; _run = null; return problem; }
                 _run = run;
             }
+            _run!.Quality = Pick(quality); // a change of mode does not reopen the camera
             _listeners -= listener;
             _listeners += listener;
             return null;
@@ -80,8 +93,10 @@ public sealed class CameraService : IDisposable
             using var options = MediaFactory.MFCreateAttributes(1);
             options.Set(SourceReaderAttributeKeys.EnableVideoProcessing, 1u);
             using var reader = MediaFactory.MFCreateSourceReaderFromMediaSource(source, options);
+            var chosen = UseSmallSize(reader, CaptureWidth(run.Quality));
             using (var wanted = MediaFactory.MFCreateMediaType())
             {
+                if (chosen != 0) wanted.Set(MediaTypeAttributeKeys.FrameSize, chosen);
                 wanted.Set(MediaTypeAttributeKeys.MajorType, MediaTypeGuids.Video);
                 wanted.Set(MediaTypeAttributeKeys.Subtype, VideoFormatGuids.Rgb32);
                 reader.SetCurrentMediaType(SourceReaderIndex.FirstVideoStream, wanted);
@@ -100,12 +115,14 @@ public sealed class CameraService : IDisposable
                 using var sample = reader.ReadSample(SourceReaderIndex.FirstVideoStream, SourceReaderControlFlag.None, out _, out var flags, out _);
                 if ((flags & (SourceReaderFlag.Error | SourceReaderFlag.EndOfStream)) != 0) break;
                 if (sample is null || Environment.TickCount64 < next) continue;
-                next = Environment.TickCount64 + 1000 / FramesPerSecond;
+                var quality = run.Quality;
+                // Counting from the last due time keeps the asked rate; a slow camera just starts afresh
+                next = Math.Max(next + 1000 / quality.Rate, Environment.TickCount64);
 
-                var packet = Encode(sample, width, height, stride);
+                var packet = Encode(sample, width, height, stride, quality);
                 ready.TrySetResult(null);
-                Action<byte[]>? listeners;
-                lock (_lock) listeners = run.Stop ? null : _listeners;
+                // Read without the lock: whoever holds it may be waiting for this thread to end
+                var listeners = run.Stop ? null : Volatile.Read(ref _listeners);
                 listeners?.Invoke(packet);
             }
         }
@@ -123,7 +140,34 @@ public sealed class CameraService : IDisposable
         }
     }
 
-    private static byte[] Encode(IMFSample sample, int width, int height, int stride)
+    /// <summary>Picks the camera's smallest size at least this wide. Returns it, or 0 to keep the default.</summary>
+    private static ulong UseSmallSize(IMFSourceReader reader, int atLeast)
+    {
+        var best = -1;
+        ulong size = 0;
+        for (var i = 0; ; i++)
+        {
+            try
+            {
+                using var type = reader.GetNativeMediaType(SourceReaderIndex.FirstVideoStream, i);
+                var found = type.GetUInt64(MediaTypeAttributeKeys.FrameSize);
+                var rate = type.GetUInt64(MediaTypeAttributeKeys.FrameRate);
+                if ((found >> 32) < (ulong)atLeast || (rate >> 32) < 15 * (rate & uint.MaxValue)) continue;
+                if (best >= 0 && (found >> 32) * (uint)found >= (size >> 32) * (uint)size) continue;
+                best = i;
+                size = found;
+            }
+            catch (SharpGen.Runtime.SharpGenException) { break; } // no more types
+        }
+        if (best < 0) return 0;
+        using var native = reader.GetNativeMediaType(SourceReaderIndex.FirstVideoStream, best);
+        reader.SetCurrentMediaType(SourceReaderIndex.FirstVideoStream, native);
+        return size;
+    }
+
+    private static readonly ImageCodecInfo Jpeg = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
+
+    private static byte[] Encode(IMFSample sample, int width, int height, int stride, Quality quality)
     {
         using var buffer = sample.ConvertToContiguousBuffer();
         buffer.Lock(out var data, out _, out var length);
@@ -133,10 +177,12 @@ public sealed class CameraService : IDisposable
             if (length < row * height) throw new InvalidDataException("Short picture");
             var top = stride < 0 ? data + row * (height - 1) : data;
             using var picture = new Bitmap(width, height, stride, PixelFormat.Format32bppRgb, top);
-            using var small = width > MaxWidth ? new Bitmap(picture, MaxWidth, height * MaxWidth / width) : null;
+            using var small = width > quality.Width ? new Bitmap(picture, quality.Width, height * quality.Width / width) : null;
             using var stream = new MemoryStream();
             stream.Write("CAM1"u8);
-            (small ?? picture).Save(stream, ImageFormat.Jpeg);
+            using var settings = new EncoderParameters(1);
+            settings.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality.Jpeg);
+            (small ?? picture).Save(stream, Jpeg, settings);
             return stream.ToArray();
         }
         finally { buffer.Unlock(); }

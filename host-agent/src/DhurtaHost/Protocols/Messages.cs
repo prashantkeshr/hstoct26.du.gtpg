@@ -15,7 +15,7 @@ public enum ClientMessageType
     Ping, Disconnect,
     TextInput, FrameAck, Audio,
     Chat, SelectScreen, Recording, Mode,
-    Hello, Typing, Camera
+    Hello, Typing, Camera, CameraAck
 }
 
 public sealed class ClientMessage
@@ -46,6 +46,9 @@ public sealed class ClientMessage
 
     // Sent with Auth by viewers that take binary frames and acknowledge them
     [JsonPropertyName("binary")] public bool Binary { get; set; }
+    // Sent with Camera: the picture mode, and whether this viewer acknowledges each picture
+    [JsonPropertyName("quality")] public string? Quality { get; set; }
+    [JsonPropertyName("paced")] public bool Paced { get; set; }
     // Sent with Auth by viewers that can play H.264
     [JsonPropertyName("video")] public bool Video { get; set; }
 
@@ -95,7 +98,7 @@ public static class ServerMessage
         Serialize(new { type = ServerMessageType.Hello, nonce });
 
     public static string Camera(bool on, IReadOnlyList<string>? cameras = null, int current = 0) =>
-        Serialize(new { type = ServerMessageType.Camera, on, cameras, current });
+        Serialize(new { type = ServerMessageType.Camera, on, cameras, current, paced = true });
 
     public static string Typing() =>
         Serialize(new { type = ServerMessageType.Typing });

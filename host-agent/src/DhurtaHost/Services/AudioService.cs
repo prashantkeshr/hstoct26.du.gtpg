@@ -9,7 +9,7 @@ namespace DhurtaHost.Services;
 /// </summary>
 public class AudioService : IDisposable
 {
-    private const int TargetRate = 24000;
+    protected virtual int TargetRate => 24000;
     private readonly object _lock = new();
     private readonly ILogger<AudioService> _log;
     private readonly List<short> _pending = new();
@@ -112,5 +112,6 @@ public class AudioService : IDisposable
 public sealed class MicrophoneService(ILogger<AudioService> log) : AudioService(log)
 {
     protected override WasapiCapture Open() => new();
+    protected override int TargetRate => 16000; // plenty for voices, and a third less to send
     protected override ReadOnlySpan<byte> Tag => "MIC1"u8;
 }

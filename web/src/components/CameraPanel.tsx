@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 
-export type CameraState = { on: boolean; cameras: string[]; current: number; problem: string }
+export type CameraState = { on: boolean; cameras: string[]; current: number; problem: string; paced?: boolean }
+
+export const CAMERA_MODES = [
+  { id: 'fast', label: 'Fast', short: 'Fast', about: 'least delay, softer picture' },
+  { id: 'balanced', label: 'Balanced', short: 'Mid', about: 'good for most links' },
+  { id: 'sharp', label: 'Sharp', short: 'HD', about: 'clearest, needs a fast link' },
+] as const
 
 // Where the panel sits, as a share of the free space, so it stays on screen when its size or the screen changes
 type Place = { x: number; y: number }
@@ -8,7 +14,7 @@ type Place = { x: number; y: number }
 const STORE = 'dh_camera_place'
 const HOME: Place = { x: 0, y: 1 }
 const WIDTH = 'dh_camera_width'
-const SMALL = 288, LARGE = 640, NARROWEST = 240
+const SMALL = 300, LARGE = 640, NARROWEST = 280
 const clamp = (n: number) => Math.min(1, Math.max(0, n))
 
 const saved = (): Place => {
@@ -49,6 +55,8 @@ type Props = {
   state: CameraState
   canvas: RefObject<HTMLCanvasElement | null>
   listening: boolean
+  mode: string
+  onMode: (mode: string) => void
   onStart: (password: string) => void
   onSwitch: () => void
   onListen: () => void
@@ -57,7 +65,7 @@ type Props = {
 }
 
 /** The camera beside the PC, with its microphone. Asks for the separate camera password first. */
-export default function CameraPanel({ state, canvas, listening, onStart, onSwitch, onListen, onStop, onClose }: Props) {
+export default function CameraPanel({ state, canvas, listening, mode, onMode, onStart, onSwitch, onListen, onStop, onClose }: Props) {
   const [password, setPassword] = useState('')
   const [width, setWidth] = useState(() => Math.max(NARROWEST, Number(localStorage.getItem(WIDTH)) || SMALL))
   const sizing = useRef<{ x: number; y: number; width: number } | null>(null)
@@ -165,6 +173,10 @@ export default function CameraPanel({ state, canvas, listening, onStart, onSwitc
     resize(panel.current!.getBoundingClientRect().width + step)
   }
 
+  // One button steps through the picture modes
+  const at = Math.max(0, CAMERA_MODES.findIndex((m) => m.id === mode))
+  const now = CAMERA_MODES[at], next = CAMERA_MODES[(at + 1) % CAMERA_MODES.length]
+
   return (
     <div ref={area} className="absolute inset-3 z-30 pointer-events-none">
     <div ref={panel} className={big ? 'fixed inset-0 z-50 pointer-events-auto bg-black p-3 flex flex-col gap-2' : 'absolute pointer-events-auto card !p-2 space-y-2 max-w-full max-h-full overflow-y-auto'}
@@ -179,21 +191,16 @@ export default function CameraPanel({ state, canvas, listening, onStart, onSwitc
 
       <div className={state.on ? `relative ${big ? 'flex-1 min-h-0' : ''}` : 'hidden'}>
         <canvas ref={canvas} className={`w-full rounded-xl bg-black ${big ? 'h-full object-contain' : ''}`} onDoubleClick={toggleFull} />
-        {!big && (
-          <button type="button" className={`absolute bottom-1 h-7 w-7 rounded-full bg-black/50 text-white text-sm touch-none select-none cursor-ew-resize ${rightHandle ? 'right-1' : 'left-1 -scale-x-100'}`}
-            aria-label="Resize the camera panel" title="Drag to resize"
-            onPointerDown={startSize} onPointerMove={sizeMove} onPointerUp={sizeEnd} onPointerCancel={sizeEnd} onKeyDown={sizeKeys}>
-            ⤡
-          </button>
-        )}
       </div>
 
       {state.problem && <p className="text-xs text-red-400">{state.problem}</p>}
 
       {state.on ? (
-        <div className="flex justify-center gap-2" role="toolbar" aria-label="Call controls">
+        <div className="flex flex-wrap justify-center gap-1.5" role="toolbar" aria-label="Call controls">
           <CallButton label={listening ? 'Mute sound' : 'Unmute sound'} tone={listening ? 'plain' : 'active'} onClick={onListen}><Icon name={listening ? 'sound' : 'muted'} /></CallButton>
           {state.cameras.length > 1 && <CallButton label="Switch camera" onClick={onSwitch}><Icon name="swap" /></CallButton>}
+          {state.paced && <CallButton label={`Picture mode: ${now.label}, ${now.about}. Tap for ${next.label}`} onClick={() => onMode(next.id)}>
+            <span className="text-[10px] font-bold leading-none">{now.short}</span></CallButton>}
           {!big && <CallButton label={width > 400 ? 'Small screen' : 'Large screen'} onClick={() => resize(width > 400 ? SMALL : LARGE)}><Icon name={width > 400 ? 'smaller' : 'larger'} /></CallButton>}
           <CallButton label={big ? 'Exit full screen' : 'Full screen'} onClick={toggleFull}><Icon name={big ? 'unfull' : 'full'} /></CallButton>
           <CallButton label="End camera and microphone" tone="end" onClick={onStop}><Icon name="end" /></CallButton>
@@ -208,6 +215,14 @@ export default function CameraPanel({ state, canvas, listening, onStart, onSwitc
           </div>
           <p className="text-[11px] text-zinc-500">The PC shows a notice while you watch.</p>
         </form>
+      )}
+
+      {state.on && !big && (
+        <button type="button" className={`absolute !mt-0 bottom-0 h-5 w-5 grid place-items-center text-zinc-500 hover:text-white touch-none select-none cursor-ew-resize ${rightHandle ? 'right-0' : 'left-0 -scale-x-100'}`}
+          aria-label="Resize the camera panel" title="Drag to resize"
+          onPointerDown={startSize} onPointerMove={sizeMove} onPointerUp={sizeEnd} onPointerCancel={sizeEnd} onKeyDown={sizeKeys}>
+          <svg viewBox="0 0 12 12" className="h-3 w-3" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M11 3 3 11M11 7l-4 4" /></svg>
+        </button>
       )}
     </div>
     </div>
