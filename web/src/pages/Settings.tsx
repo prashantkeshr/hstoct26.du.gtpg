@@ -20,7 +20,7 @@ export default function Settings() {
     if (!ep) return
     authFetch(`${ep}/api/auth/keys`)
       .then((r) => r.json())
-      .then((data) => { setKeys(data.keys ?? []); setKeysLoading(false) })
+      .then((data) => { if (Array.isArray(data)) setKeys(data); else setError(data.error ?? ''); setKeysLoading(false) })
       .catch(() => setKeysLoading(false))
 
     authFetch(`${ep}/api/device`)
@@ -46,7 +46,7 @@ export default function Settings() {
       setKeyLabel('')
       const listRes = await authFetch(`${ep}/api/auth/keys`)
       const listData = await listRes.json()
-      setKeys(listData.keys ?? [])
+      if (Array.isArray(listData)) setKeys(listData)
     } catch {
       setError('Failed to generate key.')
     } finally {
@@ -57,7 +57,8 @@ export default function Settings() {
   const revokeKey = async (id: string) => {
     if (!ep) return
     try {
-      await authFetch(`${ep}/api/auth/keys/${id}`, { method: 'DELETE' })
+      const res = await authFetch(`${ep}/api/auth/keys/${id}`, { method: 'DELETE' })
+      if (!res.ok) { setError((await res.json()).error ?? 'Failed to revoke key.'); return }
       setKeys((prev) => prev.filter((k) => k.id !== id))
     } catch {
       setError('Failed to revoke key.')

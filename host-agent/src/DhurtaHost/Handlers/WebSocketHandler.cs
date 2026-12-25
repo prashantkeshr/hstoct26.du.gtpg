@@ -119,7 +119,11 @@ public sealed class WebSocketHandler
         WebSocket ws, Models.Session signIn, string? trust, ClientInfo client, CancellationToken ct)
     {
         if (_security.Find(trust) is { } known)
-            return (known.ViewOnly ? ApprovalChoice.ViewOnly : ApprovalChoice.Full, null);
+        {
+            var allowed = known.ViewOnly ? ApprovalChoice.ViewOnly : ApprovalChoice.Full;
+            _db.SetApproval(signIn.Id, (int)allowed); // a trusted device counts as accepted
+            return (allowed, null);
+        }
         if (!_settings.AskBeforeConnect) return (ApprovalChoice.Full, null);
         if (signIn.Approval != 0) return ((ApprovalChoice)signIn.Approval, null);
         if (Approver is null) return (ApprovalChoice.Reject, null);

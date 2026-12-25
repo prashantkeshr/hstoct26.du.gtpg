@@ -11,6 +11,7 @@ import { createAudioPlayer, isAudioPacket } from '../services/audioPlayer'
 import { placeFiles, uploadItems } from '../services/files'
 import { fromDrop, fromFiles, type Item } from '../services/folders'
 import ChatPanel, { type ChatLine } from '../components/ChatPanel'
+import MovableBar from '../components/MovableBar'
 import { saveScreenshot, startRecording, type Recording } from '../services/recorder'
 import { createVideoPlayer, isVideoPacket } from '../services/videoPlayer'
 import { createRemotePointer, type View } from '../services/remotePointer'
@@ -685,8 +686,7 @@ export default function Workspace() {
 
       {/* Toolbar: always reachable, since touch screens cannot hover */}
       {state === 'streaming' && (
-        <div className="absolute top-2 inset-x-2 z-20 flex justify-center pointer-events-none">
-          <div className="pointer-events-auto max-w-full flex flex-wrap justify-center items-center gap-1 rounded-lg bg-surface-1/90 border border-border px-1.5 py-1">
+        <MovableBar>
             {toolbar && (
               <>
                 <span className="shrink-0 px-1.5 text-[11px] text-zinc-400 tabular-nums">
@@ -722,8 +722,7 @@ export default function Workspace() {
             <button type="button" className={toolButton} aria-expanded={toolbar} onClick={() => setToolbar((t) => !t)}>
               {toolbar ? 'Hide' : 'Menu'}
             </button>
-          </div>
-        </div>
+        </MovableBar>
       )}
     </div>
   )

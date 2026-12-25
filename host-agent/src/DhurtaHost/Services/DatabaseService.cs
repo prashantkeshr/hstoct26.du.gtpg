@@ -303,6 +303,13 @@ public sealed class DatabaseService : IDisposable
         return keys;
     }
 
+    public void RevokeAllAccessKeys()
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE access_keys SET is_revoked = 1";
+        cmd.ExecuteNonQuery();
+    }
+
     public void RevokeAccessKey(string id)
     {
         using var cmd = _conn.CreateCommand();

@@ -17,6 +17,25 @@ export function rememberKey(link: string): void {
   if (host && key && /^[\w-]{43}$/.test(key)) localStorage.setItem(STORE, JSON.stringify({ ...stored(), [trim(host)]: key }))
 }
 
+// PCs this browser has signed in to. A link to any other one gets a warning before the password is asked for
+const KNOWN = 'dh_known'
+const known = (): string[] => {
+  try { return JSON.parse(localStorage.getItem(KNOWN) ?? '[]') } catch { return [] }
+}
+
+export function isKnownPc(endpoint: string): boolean {
+  const all = stored(), key = all[trim(endpoint)]
+  // The key stays the same when the address changes; an address without a key is known only by itself
+  if (!key) return known().includes(`host:${trim(endpoint)}`)
+  return known().includes(`key:${key}`) || Object.entries(all).some(([name, value]) => name.startsWith('pc:') && value === key)
+}
+
+export function markKnownPc(endpoint: string): void {
+  const key = stored()[trim(endpoint)]
+  const add = [`host:${trim(endpoint)}`, ...(key ? [`key:${key}`] : [])]
+  localStorage.setItem(KNOWN, JSON.stringify([...known().filter((k) => !add.includes(k)), ...add].slice(-40)))
+}
+
 // A temporary address changes on every restart, so the key is also filed under the PC itself
 export const keyFor = (endpoint: string, deviceId: string): string | undefined => {
   const all = stored()

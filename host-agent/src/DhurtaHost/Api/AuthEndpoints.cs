@@ -180,19 +180,25 @@ public static class AuthEndpoints
         });
 
         // ── Logout ────────────────────────────────────────────────────────
-        group.MapPost("/logout", (LogoutRequest req, DatabaseService db, AuthService auth) =>
+        // Only the signed-in session can end itself; an expired token still proves which one that is
+        group.MapPost("/logout", (DatabaseService db, AuthService auth, HttpContext ctx) =>
         {
-            if (!string.IsNullOrEmpty(req.SessionId))
-                db.RevokeSession(req.SessionId);
+            var header = ctx.Request.Headers.Authorization.FirstOrDefault();
+            if (header is null || !header.StartsWith("Bearer ")
+                || auth.ValidateAccessToken(header["Bearer ".Length..], allowExpired: true) is not { } principal
+                || auth.GetSessionId(principal) is not { } sessionId)
+                return Results.Unauthorized();
+            db.RevokeSession(sessionId);
             return Results.Ok(new { message = "Logged out." });
         });
 
         // ── Generate access key ───────────────────────────────────────────
         group.MapPost("/keys", (CreateKeyRequest req, DatabaseService db,
-            AuthService auth, DeviceService device, HttpContext ctx) =>
+            AuthService auth, DeviceService device, AgentSettings settings, HttpContext ctx) =>
         {
             var principal = ValidateRequest(ctx, auth, db);
             if (principal is null) return Results.Unauthorized();
+            if (!Accepted(principal, auth, db, settings)) return NotAccepted();
 
             var (plainKey, record) = auth.GenerateAccessKey(
                 device.Self.Id,
@@ -212,10 +218,11 @@ public static class AuthEndpoints
 
         // ── List access keys ──────────────────────────────────────────────
         group.MapGet("/keys", (DatabaseService db, AuthService auth,
-            DeviceService device, HttpContext ctx) =>
+            DeviceService device, AgentSettings settings, HttpContext ctx) =>
         {
             var principal = ValidateRequest(ctx, auth, db);
             if (principal is null) return Results.Unauthorized();
+            if (!Accepted(principal, auth, db, settings)) return NotAccepted();
 
             var keys = db.GetActiveAccessKeys(device.Self.Id)
                 .Select(k => new
@@ -231,10 +238,11 @@ public static class AuthEndpoints
 
         // ── Revoke access key ─────────────────────────────────────────────
         group.MapDelete("/keys/{id}", (string id, DatabaseService db,
-            AuthService auth, DhurtaHost.Handlers.WebSocketHandler sessions, HttpContext ctx) =>
+            AuthService auth, DhurtaHost.Handlers.WebSocketHandler sessions, AgentSettings settings, HttpContext ctx) =>
         {
             var principal = ValidateRequest(ctx, auth, db);
             if (principal is null) return Results.Unauthorized();
+            if (!Accepted(principal, auth, db, settings)) return NotAccepted();
 
             db.RevokeAccessKey(id);
             sessions.DisconnectSessions(db.RevokeKeySessions(id));
@@ -243,6 +251,13 @@ public static class AuthEndpoints
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────
+
+    // A stolen password alone must not be able to make or remove lasting keys
+    private static bool Accepted(System.Security.Claims.ClaimsPrincipal principal, AuthService auth, DatabaseService db, AgentSettings settings) =>
+        !settings.AskBeforeConnect || db.GetSessionById(auth.GetSessionId(principal)!)?.Approval == (int)ApprovalChoice.Full;
+
+    private static IResult NotAccepted() => Results.Json(
+        new { error = "First connect to the PC and have it accepted there with full control. Then manage access keys." }, statusCode: 403);
 
     private static IResult AuthFailure(RateLimiterService limiter, string ip, AccessLog log, HttpContext ctx)
     {
@@ -277,5 +292,4 @@ public record SetupRequest(string Username, string Password, string? Code = null
 public record LoginRequest(string Username, string Password, string? Code = null);
 public record AccessKeyLoginRequest(string Key);
 public record RefreshRequest(string? AccessToken, string RefreshToken);
-public record LogoutRequest(string? SessionId);
 public record CreateKeyRequest(string? Label, DateTime? ExpiresAt);

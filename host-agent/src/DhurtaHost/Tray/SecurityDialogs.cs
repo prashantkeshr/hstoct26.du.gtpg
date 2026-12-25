@@ -68,7 +68,7 @@ internal static class SecurityDialogs
                 else if (first.Text != second.Text) problem.Text = "The two do not match.";
                 else { save(first.Text); form.DialogResult = DialogResult.OK; }
             }),
-            Note("Every device is signed out and trusted devices are forgotten.", Muted),
+            Note("Every device is signed out, trusted devices are forgotten and access keys are removed.", Muted),
         ]);
         return form.ShowDialog(owner) == DialogResult.OK;
     }

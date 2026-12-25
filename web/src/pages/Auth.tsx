@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import Brand from '../components/Brand'
 import { checkEndpoint, login, loginWithKey, setupOwner, getEndpoint, setEndpoint } from '../services/auth'
 import { parseHostLink } from '../services/hostLink'
-import { rememberKey } from '../services/secure'
+import { isKnownPc, markKnownPc, rememberKey } from '../services/secure'
 import { useAuthStore } from '../stores'
 import PasswordInput from '../components/PasswordInput'
 import { remember, rememberedUser } from '../services/remember'
@@ -31,6 +31,8 @@ export default function Auth() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [hasOwner, setHasOwner] = useState<boolean | null>(null)
+  // An address this browser has not signed in to: nothing to type into until the person confirms it
+  const [unknownPc, setUnknownPc] = useState('')
 
   useEffect(() => {
     const saved = getEndpoint()
@@ -55,6 +57,7 @@ export default function Auth() {
       setEndpoint(url)
       setEndpointStore(url)
       setHasOwner(result.hasOwner ?? false)
+      setUnknownPc(isKnownPc(url) ? '' : url)
       setStep(result.hasOwner ? 'login' : 'setup')
     } catch {
       setError('Connection failed. Is the Host Agent running?')
@@ -81,6 +84,7 @@ export default function Auth() {
         return
       }
       await remember(username, password, keep)
+      markKnownPc(getEndpoint() ?? '')
       setAuthenticated(true)
       navigate('/dashboard')
     } catch {
@@ -104,6 +108,7 @@ export default function Auth() {
         return
       }
       await remember(username, password, keep)
+      markKnownPc(getEndpoint() ?? '')
       setAuthenticated(true)
       navigate('/dashboard')
     } catch {
@@ -122,6 +127,7 @@ export default function Auth() {
         setError(result.error ?? 'Invalid access key.')
         return
       }
+      markKnownPc(getEndpoint() ?? '')
       setAuthenticated(true)
       navigate('/dashboard')
     } catch {
@@ -191,8 +197,23 @@ export default function Auth() {
             </div>
           )}
 
+          {step !== 'endpoint' && unknownPc && (
+            <div className="space-y-4">
+              <div className="text-sm text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2.5">
+                <strong>This browser has not signed in to this PC before.</strong>
+                <span className="block mt-1 font-mono text-xs break-all">{unknownPc}</span>
+              </div>
+              <p className="text-xs text-zinc-400">
+                Continue only if this link or QR code came from your own PC. A link from someone else leads to their computer,
+                and your password would go to them.
+              </p>
+              <button type="button" className="btn-primary w-full" onClick={() => setUnknownPc('')}>It is my PC, continue</button>
+              <button type="button" className="btn-secondary w-full" onClick={() => { setUnknownPc(''); setStep('endpoint') }}>Go back</button>
+            </div>
+          )}
+
           {/* Setup step */}
-          {step === 'setup' && (
+          {step === 'setup' && !unknownPc && (
             <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); handleSetup() }}>
               <div className="text-xs text-zinc-400 bg-surface-2 rounded-lg px-3 py-2.5 border border-border">
                 First-run setup — creating owner account on the host.
@@ -252,7 +273,7 @@ export default function Auth() {
           )}
 
           {/* Login step */}
-          {step === 'login' && (
+          {step === 'login' && !unknownPc && (
             <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); handleLogin() }}>
               <div>
                 <label className="label">Username</label>
@@ -311,7 +332,7 @@ export default function Auth() {
           )}
 
           {/* Key login step */}
-          {step === 'key' && (
+          {step === 'key' && !unknownPc && (
             <div className="space-y-4">
               <div>
                 <label className="label">Access Key</label>

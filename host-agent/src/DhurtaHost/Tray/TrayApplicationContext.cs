@@ -140,6 +140,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             {
                 _db.SetPassword(owner.Id, _auth.HashPassword(password));
                 _db.RevokeAllUserSessions(owner.Id);
+                _db.RevokeAllAccessKeys();
                 _security.ForgetAll();
                 _sessions.DisconnectAll();
                 Record("Password changed");
