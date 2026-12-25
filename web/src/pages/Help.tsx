@@ -85,6 +85,11 @@ $sc.Save()`}
               Your sign-in itself (password or access key) is not covered, and Cloudflare can technically read it.
             </p>
             <p>
+              <strong className="text-zinc-200">Camera and microphone.</strong>{' '}
+              Off until you set a separate camera password on the PC, under Security. While somebody watches, the PC shows a
+              red notice with a Stop button. Only use it where the people around the PC know about it.
+            </p>
+            <p>
               <strong className="text-zinc-200">Lock screen and admin prompts.</strong>{' '}
               Off unless you turn it on at the PC, under Security in Dhurta Host. It adds a helper with full system rights,
               so a connected device can unlock the PC and approve admin prompts. A harmful program already on the PC could

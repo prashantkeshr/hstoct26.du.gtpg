@@ -5,6 +5,10 @@ const MAX_DELAY = 0.35
 export const isAudioPacket = (data: ArrayBuffer) =>
   data.byteLength > 8 && new DataView(data).getUint32(0, true) === HEADER
 
+// The camera's microphone uses the same packets, tagged "MIC1"
+export const isMicPacket = (data: ArrayBuffer) =>
+  data.byteLength > 8 && new DataView(data).getUint32(0, true) === 0x3143494d
+
 export function createAudioPlayer() {
   // Must be created from a tap, or the browser keeps it silent
   const context = new AudioContext()

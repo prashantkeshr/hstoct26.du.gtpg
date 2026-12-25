@@ -35,6 +35,10 @@ public sealed class WebSocketHandler
 
     private readonly SecurityService _security;
     private readonly EncryptionKey _key;
+    private readonly CameraService _camera;
+    private readonly MicrophoneService _microphone;
+    private readonly CameraAccess _cameraAccess;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<WebSocket, CameraFeed> _feeds = new();
     private readonly SemaphoreSlim _asking = new(1, 1);
     private int _waiting;
 
@@ -56,6 +60,8 @@ public sealed class WebSocketHandler
 
     public event Action<LiveConnection>? DeviceConnected;
     public event Action<LiveConnection, string>? ChatReceived;
+    /// <summary>Who is watching the camera now; empty when it is off.</summary>
+    public event Action<IReadOnlyList<LiveConnection>>? CameraViewersChanged;
     public event Action<LiveConnection>? RecordingStarted;
     public event Action<LiveConnection>? TypingReceived;
 
@@ -76,6 +82,7 @@ public sealed class WebSocketHandler
         AuthService auth, DatabaseService db, RateLimiterService limiter,
         ScreenCaptureService capture, InputService input,
         ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, AudioService audio,
+        CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess,
         FileTransferService files, SecurityService security, EncryptionKey key, ILogger<WebSocketHandler> log)
     {
         _key = key;
@@ -89,6 +96,10 @@ public sealed class WebSocketHandler
         _settings = settings;
         _accessLog = accessLog;
         _audio = audio;
+        _camera = camera;
+        _microphone = microphone;
+        _cameraAccess = cameraAccess;
+        cameraAccess.Changed += StopCamera;
         _files = files;
         _log = log;
     }
@@ -264,7 +275,8 @@ public sealed class WebSocketHandler
             int h = _capture.ScreenHeight > 0 ? _capture.ScreenHeight : 1080;
 
             await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h,
-                fileKey = viewOnly ? null : _files.Grant(client, channel?.FileKey), viewOnly, newTrust), ct);
+                fileKey = viewOnly ? null : _files.Grant(client, channel?.FileKey), viewOnly, newTrust,
+                camera: !viewOnly && channel is not null && _cameraAccess.IsOn), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h, ScreenCaptureService.ScreenCount, _capture.SelectedScreen), ct);
 
             var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now, client.Details);
@@ -278,6 +290,7 @@ public sealed class WebSocketHandler
             var outbox = new Outbox(msg.Binary ? MaxFramesInFlight : int.MaxValue);
             _outboxes[connectionId] = outbox;
             listener = packet => { if (_settings.AllowAudio) outbox.Audio(packet); };
+            _feeds[ws] = new CameraFeed(outbox.Camera, outbox.Microphone, connectionId, outbox);
 
 
             // Only the newest unsent picture is kept, so a slow link shows fewer pictures instead of old ones
@@ -343,6 +356,7 @@ public sealed class WebSocketHandler
             // A mode belongs to the viewer who chose it
             if (_modeOwner == ws) ApplyMode(null, null);
             if (listener is not null) _audio.Unsubscribe(listener);
+            if (_feeds.TryRemove(ws, out var feed)) EndFeed(feed);
             if (fileKey is not null) _files.Revoke(fileKey);
             if (_connected.TryRemove(connectionId, out var gone))
             {
@@ -355,6 +369,84 @@ public sealed class WebSocketHandler
                 catch { }
             }
             _log.LogInformation("WebSocket session closed: {SessionId}", sessionId ?? "unauthenticated");
+        }
+    }
+
+    // ── Camera and microphone ────────────────────────────────────────────────────
+
+    private sealed class CameraFeed(Action<byte[]> picture, Action<byte[]> sound, string connectionId, Outbox outbox)
+    {
+        public readonly Action<byte[]> Picture = picture, Sound = sound;
+        public readonly string ConnectionId = connectionId;
+        public readonly Outbox Outbox = outbox;
+        public bool Unlocked, Watching; // unlocked once the password was right, for this connection only
+    }
+
+    private async Task HandleCameraAsync(WebSocket ws, ClientMessage msg, bool viewOnly, CancellationToken ct)
+    {
+        if (!_feeds.TryGetValue(ws, out var feed)) return;
+        // Stopping locks it again
+        if (!msg.Down) { feed.Unlocked = false; EndFeed(feed); await SendTextAsync(ws, ServerMessage.Camera(false), ct); return; }
+
+        // Only over an encrypted link, so the password and pictures are never readable on the way
+        var refusal = viewOnly ? "A view-only connection cannot use the camera."
+            : !Channels.TryGetValue(ws, out _) ? "The camera needs an encrypted connection. Open the link from the QR code."
+            : !_cameraAccess.IsOn ? "Camera sharing is off on the PC."
+            // Switching cameras sends no password; one that is sent is always checked
+            : feed.Unlocked && msg.Text is null ? null : _cameraAccess.Check(msg.Text);
+        if (refusal is not null)
+        {
+            if (refusal.StartsWith("Wrong")) _accessLog.Add("Wrong camera password", Who(feed));
+            await SendTextAsync(ws, ServerMessage.Error("CAMERA", refusal), ct);
+            return;
+        }
+        feed.Unlocked = true;
+
+        var cameras = CameraService.Cameras();
+        var index = cameras.Count == 0 ? 0 : (int)Math.Clamp(msg.X, 0, cameras.Count - 1);
+        var problem = cameras.Count == 0 ? "This PC has no camera." : _camera.Watch(feed.Picture, index);
+        if (problem is not null)
+        {
+            await SendTextAsync(ws, ServerMessage.Error("CAMERA", problem), ct);
+            return;
+        }
+        _microphone.Unsubscribe(feed.Sound); // switching cameras must not add the sound twice
+        _microphone.Subscribe(feed.Sound);   // a PC without a microphone still shows the picture
+        var started = !feed.Watching;
+        feed.Watching = true;
+        if (started) _accessLog.Add("Camera and microphone watched", Who(feed));
+        CameraViewersChanged?.Invoke(Watchers());
+        await SendTextAsync(ws, ServerMessage.Camera(true, cameras, index), ct);
+    }
+
+    private ClientInfo Who(CameraFeed feed)
+    {
+        var info = _connected.TryGetValue(feed.ConnectionId, out var c) ? c.Info : null;
+        return new ClientInfo(info?.Ip ?? "", info?.Device ?? "A device");
+    }
+
+    private IReadOnlyList<LiveConnection> Watchers() => _feeds.Values.Where(f => f.Watching)
+        .Select(f => _connected.TryGetValue(f.ConnectionId, out var c) ? c.Info : null).OfType<LiveConnection>().ToList();
+
+    private void EndFeed(CameraFeed feed)
+    {
+        _camera.Unwatch(feed.Picture);
+        _microphone.Unsubscribe(feed.Sound);
+        if (!feed.Watching) return;
+        feed.Watching = false;
+        _accessLog.Add("Camera and microphone stopped", Who(feed));
+        CameraViewersChanged?.Invoke(Watchers());
+    }
+
+    /// <summary>Stopped from the PC: everyone needs the password again.</summary>
+    public void StopCamera()
+    {
+        foreach (var feed in _feeds.Values)
+        {
+            var was = feed.Watching;
+            feed.Unlocked = false;
+            EndFeed(feed);
+            if (was) feed.Outbox.Signal(ServerMessage.Camera(false));
         }
     }
 
@@ -383,6 +475,19 @@ public sealed class WebSocketHandler
         public bool TryTakeAudio(out byte[] packet) => _audio.TryDequeue(out packet!);
         public void Ack() { Interlocked.Increment(ref _credits); _wake.Release(); }
 
+        // Camera: only the newest picture waits. Microphone: a short queue, like the PC's sound
+        private byte[]? _camera;
+        private readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> _spoken = new();
+        public void Camera(byte[] packet) { Interlocked.Exchange(ref _camera, packet); _wake.Release(); }
+        public byte[]? TakeCamera() => Interlocked.Exchange(ref _camera, null);
+        public void Microphone(byte[] packet)
+        {
+            _spoken.Enqueue(packet);
+            while (_spoken.Count > 12) _spoken.TryDequeue(out _);
+            _wake.Release();
+        }
+        public bool TryTakeSpoken(out byte[] packet) => _spoken.TryDequeue(out packet!);
+
         public Task WaitAsync(CancellationToken ct) => _wake.WaitAsync(ct);
         public bool TryTakeSignal(out string message) => _signals.TryDequeue(out message!);
 
@@ -408,6 +513,12 @@ public sealed class WebSocketHandler
 
                 while (outbox.TryTakeAudio(out var sound))
                     await SendAsync(ws, sound, WebSocketMessageType.Binary, ct);
+
+                while (outbox.TryTakeSpoken(out var spoken))
+                    await SendAsync(ws, spoken, WebSocketMessageType.Binary, ct);
+
+                if (outbox.TakeCamera() is { } seen)
+                    await SendAsync(ws, seen, WebSocketMessageType.Binary, ct);
 
                 while (outbox.TryTakeVideo(out var moving))
                     await SendAsync(ws, moving, WebSocketMessageType.Binary, ct);
@@ -458,6 +569,7 @@ public sealed class WebSocketHandler
                     else if (clientMsg.Text?.Trim() is { Length: > 0 and <= 2000 } words) ChatReceived?.Invoke(who, words);
                 }
                 else if (clientMsg.Type == ClientMessageType.Mode) ApplyMode(ws, clientMsg.Text);
+                else if (clientMsg.Type == ClientMessageType.Camera) await HandleCameraAsync(ws, clientMsg, viewOnly, ct);
                 else if (clientMsg.Type == ClientMessageType.SelectScreen)
                 {
                     if (viewOnly) continue;

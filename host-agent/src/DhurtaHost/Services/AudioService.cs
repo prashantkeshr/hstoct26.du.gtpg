@@ -1,3 +1,4 @@
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
 namespace DhurtaHost.Services;
@@ -6,18 +7,21 @@ namespace DhurtaHost.Services;
 /// Captures what the PC is playing (not the microphone) and raises small packets:
 /// "AUD1", the sample rate, then 16-bit mono samples. Runs only while someone listens.
 /// </summary>
-public sealed class AudioService : IDisposable
+public class AudioService : IDisposable
 {
     private const int TargetRate = 24000;
     private readonly object _lock = new();
     private readonly ILogger<AudioService> _log;
     private readonly List<short> _pending = new();
-    private WasapiLoopbackCapture? _capture;
+    private WasapiCapture? _capture;
     private Action<byte[]>? _listeners;
     private double _sum, _position;
     private int _count;
 
     public AudioService(ILogger<AudioService> log) => _log = log;
+
+    protected virtual WasapiCapture Open() => new WasapiLoopbackCapture();
+    protected virtual ReadOnlySpan<byte> Tag => "AUD1"u8;
 
     public bool Subscribe(Action<byte[]> listener)
     {
@@ -31,7 +35,7 @@ public sealed class AudioService : IDisposable
 
     public void Unsubscribe(Action<byte[]> listener)
     {
-        WasapiLoopbackCapture? idle = null;
+        WasapiCapture? idle = null;
         lock (_lock)
         {
             _listeners -= listener;
@@ -45,7 +49,7 @@ public sealed class AudioService : IDisposable
     {
         try
         {
-            var capture = new WasapiLoopbackCapture();
+            var capture = Open();
             capture.DataAvailable += (_, e) => Convert(capture.WaveFormat, e.Buffer, e.BytesRecorded);
             capture.StartRecording();
             _capture = capture;
@@ -87,7 +91,7 @@ public sealed class AudioService : IDisposable
             if (_pending.Count >= TargetRate / 25) // about 40 ms
             {
                 packet = new byte[8 + _pending.Count * 2];
-                "AUD1"u8.CopyTo(packet);
+                Tag.CopyTo(packet);
                 BitConverter.TryWriteBytes(packet.AsSpan(4), TargetRate);
                 Buffer.BlockCopy(_pending.ToArray(), 0, packet, 8, _pending.Count * 2);
                 _pending.Clear();
@@ -102,4 +106,11 @@ public sealed class AudioService : IDisposable
         _capture?.Dispose();
         _capture = null;
     }
+}
+
+/// <summary>The same packets from the PC's microphone, tagged "MIC1". Only used while the camera is watched.</summary>
+public sealed class MicrophoneService(ILogger<AudioService> log) : AudioService(log)
+{
+    protected override WasapiCapture Open() => new();
+    protected override ReadOnlySpan<byte> Tag => "MIC1"u8;
 }

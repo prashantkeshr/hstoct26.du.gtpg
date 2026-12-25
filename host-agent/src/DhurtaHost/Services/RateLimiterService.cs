@@ -108,5 +108,19 @@ public sealed class RateLimiterService : IDisposable
         }
     }
 
+    /// <summary>True while wrong passwords have some or all sign-ins paused.</summary>
+    public bool Blocking => IsSignInLocked || _buckets.Values.Any(b => DateTime.UtcNow < b.LockedUntil);
+
+    /// <summary>Forgets wrong passwords and lifts every pause. Only the person at the PC can ask for this.</summary>
+    public void Clear()
+    {
+        lock (_failures)
+        {
+            _failures.Clear();
+            _allLockedUntil = DateTime.MinValue;
+        }
+        _buckets.Clear();
+    }
+
     public void Dispose() => _cleanupTimer.Dispose();
 }

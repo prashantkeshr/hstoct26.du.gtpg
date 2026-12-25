@@ -21,6 +21,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ScreenRecorder _recorder;
     private readonly EncryptionKey _key;
     private readonly SecureDesktop _secureDesktop;
+    private readonly CameraAccess _cameraAccess;
+    private readonly RateLimiterService _limiter;
+    private CameraNotice? _cameraNotice;
     private Release? _newer;
     private readonly Dictionary<string, ChatWindow> _chats = new();
     private string _updateStatus = $"You have version {UpdateService.Current}.";
@@ -53,6 +56,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _recorder = services.GetRequiredService<ScreenRecorder>();
         _key = services.GetRequiredService<EncryptionKey>();
         _secureDesktop = services.GetRequiredService<SecureDesktop>();
+        _cameraAccess = services.GetRequiredService<CameraAccess>();
+        _limiter = services.GetRequiredService<RateLimiterService>();
         Application.AddMessageFilter(new RemoteInputBlocker());
 
         NameForNotifications();
@@ -123,6 +128,16 @@ public sealed class TrayApplicationContext : ApplicationContext
         };
         _form.NewKeyRequested += () => { _key.Renew(); _sessions.DisconnectAll(); Record("New encryption key"); Refresh(); };
         _form.SecureControlRequested += async on => await SetSecureControl(on);
+        _form.CameraPasswordRequested += () =>
+        {
+            var owner = _db.GetOwner();
+            if (SecurityDialogs.CameraPassword(_form, password => owner is not null && _auth.VerifyPassword(password, owner.PasswordHash), _cameraAccess.Set))
+                Record("Camera password set");
+            Refresh();
+        };
+        _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
+        _form.CameraOffRequested += () => { _cameraAccess.TurnOff(); Record("Camera sharing turned off"); Refresh(); };
+        _sessions.CameraViewersChanged += watchers => _form.BeginInvoke(() => ShowCameraNotice(watchers));
         _form.ForgetDevicesRequested += () => { _security.ForgetAll(); Record("Trusted devices forgotten"); Refresh(); };
         _form.TwoFactorRequested += () =>
         {
@@ -189,6 +204,19 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
         catch (System.ComponentModel.Win32Exception) { /* the Windows question was declined */ }
         Refresh();
+    }
+
+    private void ShowCameraNotice(IReadOnlyList<LiveConnection> watchers)
+    {
+        if (watchers.Count == 0) { _cameraNotice?.Hide(); return; }
+        if (_cameraNotice is null)
+        {
+            _cameraNotice = new CameraNotice();
+            _cameraNotice.StopRequested += () => _sessions.StopCamera();
+        }
+        var who = string.Join(", ", watchers.Select(w => w.Device));
+        if (!_cameraNotice.Visible) _tray.ShowBalloonTip(5000, "Camera and microphone are on", $"Watched by {who}", ToolTipIcon.None);
+        _cameraNotice.ShowFor(who);
     }
 
     private void Record(string what) => _accessLog.Add(what, new ClientInfo("", "This PC"));
@@ -380,7 +408,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.AskBeforeConnect, _security.TwoFactorOn, _security.Trusted.Count,
             _settings.CheckUpdates, _updateStatus,
             _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode, _settings.SendVideo,
-            _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed));
+            _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked));
 
         var live = _sessions.Connections.Select(c => c.Id).ToHashSet();
         foreach (var (id, chat) in _chats)

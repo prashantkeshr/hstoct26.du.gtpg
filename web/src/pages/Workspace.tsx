@@ -7,7 +7,8 @@ import KeyboardBar from '../components/KeyboardBar'
 import Tips from '../components/Tips'
 import Troubleshooting from '../components/Troubleshooting'
 import FilesPanel from '../components/FilesPanel'
-import { createAudioPlayer, isAudioPacket } from '../services/audioPlayer'
+import { createAudioPlayer, isAudioPacket, isMicPacket } from '../services/audioPlayer'
+import CameraPanel, { type CameraState } from '../components/CameraPanel'
 import { placeFiles, uploadItems } from '../services/files'
 import { fromDrop, fromFiles, type Item } from '../services/folders'
 import ChatPanel, { type ChatLine } from '../components/ChatPanel'
@@ -37,6 +38,8 @@ export default function Workspace() {
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const signalingRef = useRef<SignalingClient | null>(null)
+  const cameraCanvasRef = useRef<HTMLCanvasElement>(null)
+  const micRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const stateRef = useRef<ConnectionState>('connecting')
   const pasteKeyRef = useRef(false)
@@ -66,6 +69,10 @@ export default function Workspace() {
   const [viewOnly, setViewOnly] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
   const [remote, setRemote] = useState({ audio: false, fileKey: '' })
+  const [cameraAllowed, setCameraAllowed] = useState(false)
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const [camera, setCamera] = useState<CameraState>({ on: false, cameras: [], current: 0, problem: '' })
+  const [listening, setListening] = useState(true)
 
   const [view, setViewState] = useState<View>(viewRef.current)
   const [keyboard, setKeyboard] = useState(false)
@@ -126,6 +133,24 @@ export default function Workspace() {
   const handleBinaryFrame = useCallback((jpeg: ArrayBuffer) => {
     if (isAudioPacket(jpeg)) {
       audioRef.current?.play(jpeg)
+      return
+    }
+    if (isMicPacket(jpeg)) {
+      micRef.current?.play(jpeg)
+      return
+    }
+    if (new DataView(jpeg).getUint32(0, true) === 0x314d4143) { // "CAM1": the camera's picture
+      createImageBitmap(new Blob([jpeg.slice(4)], { type: 'image/jpeg' })).then((picture) => {
+        const canvas = cameraCanvasRef.current
+        if (canvas) {
+          if (canvas.width !== picture.width || canvas.height !== picture.height) {
+            canvas.width = picture.width
+            canvas.height = picture.height
+          }
+          canvas.getContext('2d')?.drawImage(picture, 0, 0)
+        }
+        picture.close()
+      }).catch(() => {})
       return
     }
     if (isVideoPacket(jpeg)) {
@@ -216,6 +241,11 @@ export default function Workspace() {
         setFeatures({ textInput: !!msg.textInput, drawsCursor: !!msg.drawsCursor })
         setRemote({ audio: !!msg.audio, fileKey: msg.fileKey ?? '' })
         fileKeyRef.current = msg.fileKey ?? ''
+        // A new connection needs the camera password again
+        setCameraAllowed(!!msg.camera)
+        setCamera({ on: false, cameras: [], current: 0, problem: '' })
+        micRef.current?.close()
+        micRef.current = null
         // Keep listening after a reconnect
         if (audioRef.current) signalingRef.current?.send({ type: 'Audio', down: true })
         setViewOnly(!!msg.viewOnly)
@@ -290,7 +320,19 @@ export default function Workspace() {
         setErrorMsg(msg.reason ?? 'Authentication failed. Please sign in again.')
         break
 
+      case ServerMessageType.Camera:
+        setCamera({ on: !!msg.on, cameras: msg.cameras ?? [], current: msg.current ?? 0, problem: '' })
+        if (!msg.on) {
+          micRef.current?.close()
+          micRef.current = null
+        }
+        break
+
       case ServerMessageType.Error:
+        if (msg.code === 'CAMERA') {
+          setCamera((c) => ({ ...c, problem: msg.message ?? 'The camera could not be started.' }))
+          break
+        }
         if (msg.code === 'AUDIO_OFF') {
           audioRef.current?.close()
           audioRef.current = null
@@ -326,6 +368,8 @@ export default function Workspace() {
     const onPaste = (e: ClipboardEvent) => {
       const fromKeyboard = pasteKeyRef.current
       pasteKeyRef.current = false
+      // Pasting into a box on this page (chat, a password) stays on this device
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
       // Only forward paste when actively streaming (use ref to avoid effect re-runs)
       if (stateRef.current !== 'streaming' || !signalingRef.current) return
       e.preventDefault()
@@ -366,6 +410,8 @@ export default function Workspace() {
       videoRef.current = null
       signalingRef.current = null
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+      micRef.current?.close()
+      micRef.current = null
     }
   }, [navigate, deviceId, handleMessage, handleStateChange, handleBinaryFrame, setStatus, showToast])
 
@@ -578,6 +624,21 @@ export default function Workspace() {
     pasteText(text)
   }
 
+  // Made from a tap, or the browser keeps the microphone silent
+  const startCamera = (password: string) => {
+    micRef.current?.close()
+    micRef.current = createAudioPlayer()
+    setListening(true)
+    setCamera((c) => ({ ...c, problem: '' }))
+    send({ type: 'Camera', down: true, text: password, x: 0 })
+  }
+
+  const stopCamera = () => {
+    send({ type: 'Camera', down: false })
+    micRef.current?.close()
+    micRef.current = null
+  }
+
   const disconnect = () => {
     signalingRef.current?.disconnect()
     setStateAndRef('closed')
@@ -617,6 +678,12 @@ export default function Workspace() {
       {chat.open && state === 'streaming' && <ChatPanel lines={chatLines} typing={typing} onSend={sendChat}
         onTyping={() => send({ type: 'Typing' })} onClear={() => setChatLines([])}
         onClose={() => setChat((c) => ({ ...c, open: false }))} />}
+      {cameraOpen && state === 'streaming' && <CameraPanel state={camera} canvas={cameraCanvasRef} listening={listening}
+        onStart={startCamera}
+        onSwitch={() => send({ type: 'Camera', down: true, x: (camera.current + 1) % camera.cameras.length })}
+        onListen={() => { micRef.current?.setAudible(!listening); setListening(!listening) }}
+        onStop={stopCamera}
+        onClose={() => { if (camera.on) stopCamera(); setCameraOpen(false) }} />}
       {recordMenu && state === 'streaming' && (
         <div className="absolute top-24 left-1/2 -translate-x-1/2 z-30 card !p-2 w-64 space-y-1" role="menu" aria-label="Record">
           <button type="button" role="menuitem" className="btn-secondary w-full text-xs" onClick={() => record('picture')}>Picture only</button>
@@ -705,6 +772,8 @@ export default function Workspace() {
                 {recording && <button type="button" className={`${toolButton} !text-red-400 tabular-nums`} onClick={stopRecording}>
                   ■ Stop {Math.floor(recording.seconds / 60)}:{String(recording.seconds % 60).padStart(2, '0')}</button>}
                 {recording && <button type="button" className={toolButton} onClick={pauseRecording}>{recording.paused ? 'Resume' : 'Pause'}</button>}
+                {cameraAllowed && <button type="button" className={`${toolButton} ${camera.on ? '!text-red-400' : ''}`} aria-pressed={cameraOpen}
+                  onClick={() => { if (cameraOpen && camera.on) stopCamera(); setCameraOpen((o) => !o) }}>Camera</button>}
                 <button type="button" className={toolButton} title="Save a picture of the screen to this device"
                   onClick={() => { if (canvasRef.current) { saveScreenshot(canvasRef.current); showToast('Screenshot saved') } }}>Screenshot</button>
                 <button type="button" className={toolButton} aria-pressed={sound} onClick={toggleSound}>{sound ? 'Sound on' : 'Sound'}</button>

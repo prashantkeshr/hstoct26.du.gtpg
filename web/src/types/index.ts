@@ -49,6 +49,7 @@ export const ServerMessageType = {
   Chat: 'Chat',
   Hello: 'Hello',
   Typing: 'Typing',
+  Camera: 'Camera',
   ClipboardText: 'ClipboardText',
   Pong: 'Pong',
   Error: 'Error',
@@ -78,6 +79,11 @@ export interface ServerMessage {
   screen?: number
   chat?: boolean
   modes?: boolean
+  camera?: boolean
+  // Camera
+  on?: boolean
+  cameras?: string[]
+  current?: number
   // AuthFail
   reason?: string
   // Error

@@ -133,6 +133,9 @@ public partial class Program
         builder.Services.AddSingleton<AgentSettings>();
         builder.Services.AddSingleton<AccessLog>();
         builder.Services.AddSingleton<AudioService>();
+        builder.Services.AddSingleton<MicrophoneService>();
+        builder.Services.AddSingleton<CameraService>();
+        builder.Services.AddSingleton<CameraAccess>();
         builder.Services.AddSingleton<ScreenRecorder>();
         builder.Services.AddSingleton<FileTransferService>();
         builder.Services.AddSingleton<DropTargetService>();

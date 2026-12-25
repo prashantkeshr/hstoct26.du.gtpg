@@ -13,7 +13,7 @@ public sealed record AgentStatus(
     bool AllowAudio, bool AllowFiles, IReadOnlyList<SharedFile> Shared,
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
     bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode, bool SendVideo,
-    IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl);
+    IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl, bool CameraOn, bool SignInPaused, bool CameraPaused);
 
 public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption }
 
@@ -73,6 +73,14 @@ public sealed class MainForm : Form
     public event Action<string>? ChatRequested;
     public event Action? NewKeyRequested;
     public event Action<bool>? SecureControlRequested;
+    public event Action? CameraPasswordRequested;
+    public event Action? CameraOffRequested;
+    public event Action? ClearPausesRequested;
+    private readonly Label _pauseState = Text("Nothing is paused", 9.5f, Muted);
+    private readonly Button _clearPauses = ActionButton("Unlock now", Card);
+    private readonly Label _cameraState = Text("Off", 9.5f, Muted);
+    private readonly Button _cameraSet = ActionButton("Set a camera password…", Card);
+    private readonly Button _cameraOff = ActionButton("Turn camera sharing off", Card);
     private bool _secureOn;
     private readonly Button _secure = ActionButton("Turn on lock screen control…", Card);
     private readonly Label _secureState = Text("Off", 9.5f, Muted);
@@ -263,6 +271,9 @@ public sealed class MainForm : Form
             if (Confirm("Forget every trusted device? Each will need your approval again.")) ForgetDevicesRequested?.Invoke();
         };
         _password.Click += (_, _) => ChangePasswordRequested?.Invoke();
+        _clearPauses.Click += (_, _) => ClearPausesRequested?.Invoke();
+        _cameraSet.Click += (_, _) => CameraPasswordRequested?.Invoke();
+        _cameraOff.Click += (_, _) => CameraOffRequested?.Invoke();
         _secure.Click += (_, _) =>
         {
             if (_secureOn || Confirm("Turn on lock screen and admin prompt control?\n\nIt installs a helper with full system rights. A harmful program already on this PC could use it to approve admin prompts by itself.\n\nWindows will ask you to allow the change."))
@@ -282,6 +293,10 @@ public sealed class MainForm : Form
             Option(AgentOption.RequireEncryption, "Only accept encrypted connections"),
             Text("The QR code and Copy button carry a key that the tunnel never sees. Devices connect by scanning or by opening the copied link; keep both private.", 8.5f, Muted),
             newKey,
+            Heading("Wrong passwords"), _pauseState, _clearPauses,
+            Text("Too many wrong passwords pause sign-in or the camera for 15 minutes. This lifts the pause without restarting.", 8.5f, Muted),
+            Heading("Camera and microphone"), _cameraState, _cameraSet, _cameraOff,
+            Text("With its own password, a connected device can see and hear around this PC. A red notice stays on screen while it does.", 8.5f, Muted),
             Heading("Lock screen and admin prompts"), _secureState, _secure,
             Text("Lets a connected device see and type on the lock screen and admin prompts. It adds a helper with full system rights, so a harmful program already on this PC could use it to approve admin prompts.", 8.5f, Muted),
             _trustedState, _forget,
@@ -396,6 +411,19 @@ public sealed class MainForm : Form
         Set(AgentOption.CheckUpdates, s.CheckUpdates);
         Set(AgentOption.SendVideo, s.SendVideo);
         Set(AgentOption.RequireEncryption, s.RequireEncryption);
+        _cameraState.Text = s.CameraOn ? "On, with its own password" : "Off";
+        _cameraState.ForeColor = s.CameraOn ? Good : Muted;
+        _cameraSet.Text = s.CameraOn ? "Change the camera password…" : "Set a camera password…";
+        _cameraOff.Visible = s.CameraOn;
+        _pauseState.Text = (s.SignInPaused, s.CameraPaused) switch
+        {
+            (true, true) => "Sign-in and the camera are paused",
+            (true, false) => "Sign-in is paused",
+            (false, true) => "The camera is paused",
+            _ => "Nothing is paused",
+        };
+        _pauseState.ForeColor = s.SignInPaused || s.CameraPaused ? Color.FromArgb(251, 191, 36) : Muted;
+        _clearPauses.Enabled = s.SignInPaused || s.CameraPaused;
         _secureOn = s.SecureControl;
         _secureState.Text = _secureOn ? "On" : "Off";
         _secureState.ForeColor = _secureOn ? Good : Muted;

@@ -73,6 +73,28 @@ internal static class SecurityDialogs
         return form.ShowDialog(owner) == DialogResult.OK;
     }
 
+    public static bool CameraPassword(IWin32Window owner, Func<string, bool> isSignInPassword, Action<string> save)
+    {
+        var (form, page) = Window("Camera password");
+        using var _ = form;
+        var first = Field(password: true);
+        var second = Field(password: true);
+        var problem = Note("", Color.FromArgb(248, 113, 113));
+        page.Controls.AddRange([
+            Note("A separate password for camera and microphone (at least 8 characters)", Ink), first,
+            Note("Repeat it", Ink), second, problem,
+            Button("Save", Accent, () =>
+            {
+                if (first.Text.Length < 8) problem.Text = "Use at least 8 characters.";
+                else if (first.Text != second.Text) problem.Text = "The two do not match.";
+                else if (isSignInPassword(first.Text)) problem.Text = "Use one that differs from your sign-in password.";
+                else { save(first.Text); form.DialogResult = DialogResult.OK; }
+            }),
+            Note("Whoever knows it, and can sign in, can see and hear around this PC.", Muted),
+        ]);
+        return form.ShowDialog(owner) == DialogResult.OK;
+    }
+
     public static void SetUpTwoFactor(IWin32Window owner, SecurityService security, string deviceName)
     {
         var (form, page) = Window("Turn on two-step sign-in");
