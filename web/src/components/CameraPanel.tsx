@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 
 export type CameraState = { on: boolean; cameras: string[]; current: number; problem: string }
 
@@ -8,7 +8,7 @@ type Place = { x: number; y: number }
 const STORE = 'dh_camera_place'
 const HOME: Place = { x: 0, y: 1 }
 const WIDTH = 'dh_camera_width'
-const SMALL = 288, LARGE = 640, NARROWEST = 200
+const SMALL = 288, LARGE = 640, NARROWEST = 240
 const clamp = (n: number) => Math.min(1, Math.max(0, n))
 
 const saved = (): Place => {
@@ -16,6 +16,33 @@ const saved = (): Place => {
     const place = JSON.parse(localStorage.getItem(STORE) ?? '') as Place
     return Number.isFinite(place.x) && Number.isFinite(place.y) ? { x: clamp(place.x), y: clamp(place.y) } : HOME
   } catch { return HOME }
+}
+
+// Line drawings for the call buttons
+const ICONS = {
+  sound: 'M11 5 6 9H3v6h3l5 4V5ZM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13',
+  muted: 'M11 5 6 9H3v6h3l5 4V5ZM16 9l6 6M22 9l-6 6',
+  swap: 'M4 8h3l2-3h6l2 3h3v11H4V8ZM9 13a3 3 0 0 1 5-2m1 2a3 3 0 0 1-5 2M14 9v2h-2M10 17v-2h2',
+  larger: 'M3 5h18v14H3V5ZM9 9h8v6H9V9Z',
+  smaller: 'M3 5h18v14H3V5ZM13 13h6v4h-6v-4Z',
+  full: 'M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5',
+  unfull: 'M3 8h5V3M21 8h-5V3M8 21v-5H3M16 21v-5h5',
+  end: 'M3 15.5v-2.3c0-1 .6-1.8 1.5-2.2a18 18 0 0 1 15 0c.9.4 1.5 1.2 1.5 2.2v2.3l-4.5 1v-3.2a14 14 0 0 0-9 0v3.2L3 15.5Z',
+  video: 'M3 6h12v12H3V6ZM15 10l6-3v10l-6-3',
+  close: 'M6 6l12 12M18 6 6 18',
+}
+
+const Icon = ({ name }: { name: keyof typeof ICONS }) => (
+  <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>
+)
+
+function CallButton({ label, tone = 'plain', onClick, children }: { label: string; tone?: 'plain' | 'active' | 'end'; onClick: () => void; children: ReactNode }) {
+  const look = { plain: 'bg-zinc-700 hover:bg-zinc-600 text-white', active: 'bg-white hover:bg-zinc-200 text-zinc-900', end: 'bg-red-600 hover:bg-red-500 text-white' }[tone]
+  return (
+    <button type="button" className={`h-9 w-9 shrink-0 rounded-full grid place-items-center transition-colors ${look}`}
+      aria-label={label} title={label} onClick={onClick}>{children}</button>
+  )
 }
 
 type Props = {
@@ -39,6 +66,36 @@ export default function CameraPanel({ state, canvas, listening, onStart, onSwitc
   const area = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const grab = useRef<{ x: number; y: number } | null>(null)
+  const [full, setFull] = useState(false)
+  // Only a running picture can fill the screen
+  const big = full && state.on
+
+  // Phones without a full screen of their own still get the panel stretched over the page
+  const toggleFull = () => {
+    if (!big) {
+      setFull(true)
+      if (!document.fullscreenElement) panel.current?.requestFullscreen?.().catch(() => {})
+      return
+    }
+    setFull(false)
+    if (document.fullscreenElement === panel.current) document.exitFullscreen().catch(() => {})
+  }
+
+  useEffect(() => {
+    let own = false
+    const changed = () => {
+      if (document.fullscreenElement === panel.current) own = true
+      else if (own) { own = false; setFull(false) } // left with Esc or the back gesture
+    }
+    document.addEventListener('fullscreenchange', changed)
+    return () => document.removeEventListener('fullscreenchange', changed)
+  }, [])
+
+  useEffect(() => {
+    if (state.on) return
+    setFull(false)
+    if (document.fullscreenElement === panel.current) document.exitFullscreen().catch(() => {})
+  }, [state.on])
 
   const keep = (next: Place) => {
     setPlace(next)
@@ -47,7 +104,7 @@ export default function CameraPanel({ state, canvas, listening, onStart, onSwitc
 
   // The whole title bar is the handle, except its close button
   const down = (e: PointerEvent<HTMLDivElement>) => {
-    if ((e.target as Element).closest('[data-close]')) return
+    if (big || (e.target as Element).closest('[data-close]')) return
     const box = panel.current!.getBoundingClientRect()
     grab.current = { x: e.clientX - box.left, y: e.clientY - box.top }
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -110,43 +167,48 @@ export default function CameraPanel({ state, canvas, listening, onStart, onSwitc
 
   return (
     <div ref={area} className="absolute inset-3 z-30 pointer-events-none">
-    <div ref={panel} className="absolute pointer-events-auto card !p-2 space-y-2 max-w-full max-h-full overflow-y-auto"
-      style={{ width, left: `${place.x * 100}%`, top: `${place.y * 100}%`, transform: `translate(${-place.x * 100}%, ${-place.y * 100}%)` }}
+    <div ref={panel} className={big ? 'fixed inset-0 z-50 pointer-events-auto bg-black p-3 flex flex-col gap-2' : 'absolute pointer-events-auto card !p-2 space-y-2 max-w-full max-h-full overflow-y-auto'}
+      style={big ? undefined : { width, left: `${place.x * 100}%`, top: `${place.y * 100}%`, transform: `translate(${-place.x * 100}%, ${-place.y * 100}%)` }}
       role="dialog" aria-label="Camera and microphone">
-      <div className="flex items-center justify-between gap-2 text-xs cursor-move touch-none select-none" title="Drag to move. Double-click to put it back."
+      <div className={`flex items-center justify-between gap-2 text-xs touch-none select-none ${big ? '' : 'cursor-move'}`} title={big ? undefined : 'Drag to move. Double-click to put it back.'}
         onPointerDown={down} onPointerMove={move} onPointerUp={release} onPointerCancel={release} onDoubleClick={() => keep(HOME)}>
-        <button type="button" className="text-zinc-400 text-base leading-none px-1 cursor-move" aria-label="Move the camera panel" onKeyDown={keys}>⠿</button>
+        {!big && <button type="button" className="text-zinc-400 text-base leading-none px-1 cursor-move" aria-label="Move the camera panel" onKeyDown={keys}>⠿</button>}
         <span className="flex-1 min-w-0 truncate font-semibold text-white">{state.on ? (state.cameras[state.current] ?? 'Camera') : 'Camera and microphone'}</span>
-        <button type="button" data-close className="text-zinc-400 px-1 cursor-pointer" aria-label="Close" onClick={onClose}>✕</button>
+        <button type="button" data-close className="text-zinc-400 px-1 cursor-pointer" aria-label="Close" onClick={onClose}><Icon name="close" /></button>
       </div>
 
-      <canvas ref={canvas} className={state.on ? 'w-full rounded-md bg-black' : 'hidden'} />
+      <div className={state.on ? `relative ${big ? 'flex-1 min-h-0' : ''}` : 'hidden'}>
+        <canvas ref={canvas} className={`w-full rounded-xl bg-black ${big ? 'h-full object-contain' : ''}`} onDoubleClick={toggleFull} />
+        {!big && (
+          <button type="button" className={`absolute bottom-1 h-7 w-7 rounded-full bg-black/50 text-white text-sm touch-none select-none cursor-ew-resize ${rightHandle ? 'right-1' : 'left-1 -scale-x-100'}`}
+            aria-label="Resize the camera panel" title="Drag to resize"
+            onPointerDown={startSize} onPointerMove={sizeMove} onPointerUp={sizeEnd} onPointerCancel={sizeEnd} onKeyDown={sizeKeys}>
+            ⤡
+          </button>
+        )}
+      </div>
 
       {state.problem && <p className="text-xs text-red-400">{state.problem}</p>}
 
       {state.on ? (
-        <div className="flex flex-wrap gap-1">
-          {state.cameras.length > 1 && <button type="button" className="btn-secondary text-xs" onClick={onSwitch}>Switch camera</button>}
-          <button type="button" className="btn-secondary text-xs" aria-pressed={listening} onClick={onListen}>{listening ? 'Mute' : 'Unmute'}</button>
-          <button type="button" className="btn-secondary text-xs" onClick={() => resize(width > 400 ? SMALL : LARGE)}>{width > 400 ? 'Smaller' : 'Larger'}</button>
-          <button type="button" className="btn-secondary text-xs !text-red-400" onClick={onStop}>Stop</button>
+        <div className="flex justify-center gap-2" role="toolbar" aria-label="Call controls">
+          <CallButton label={listening ? 'Mute sound' : 'Unmute sound'} tone={listening ? 'plain' : 'active'} onClick={onListen}><Icon name={listening ? 'sound' : 'muted'} /></CallButton>
+          {state.cameras.length > 1 && <CallButton label="Switch camera" onClick={onSwitch}><Icon name="swap" /></CallButton>}
+          {!big && <CallButton label={width > 400 ? 'Small screen' : 'Large screen'} onClick={() => resize(width > 400 ? SMALL : LARGE)}><Icon name={width > 400 ? 'smaller' : 'larger'} /></CallButton>}
+          <CallButton label={big ? 'Exit full screen' : 'Full screen'} onClick={toggleFull}><Icon name={big ? 'unfull' : 'full'} /></CallButton>
+          <CallButton label="End camera and microphone" tone="end" onClick={onStop}><Icon name="end" /></CallButton>
         </div>
       ) : (
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (password) { onStart(password); setPassword('') } }}>
-          <input type="password" className="input" autoComplete="off" placeholder="Camera password" aria-label="Camera password"
-            value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
-          <button type="submit" className="btn-primary w-full text-xs" disabled={!password}>Start camera and microphone</button>
+          <div className="flex items-center gap-2">
+            <input type="password" className="input flex-1 min-w-0" autoComplete="off" placeholder="Camera password" aria-label="Camera password"
+              value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
+            <button type="submit" className="h-9 w-9 shrink-0 rounded-full grid place-items-center bg-green-600 hover:bg-green-500 text-white disabled:opacity-40"
+              aria-label="Start camera and microphone" title="Start camera and microphone" disabled={!password}><Icon name="video" /></button>
+          </div>
           <p className="text-[11px] text-zinc-500">The PC shows a notice while you watch.</p>
         </form>
       )}
-
-      <div className={`flex !mt-0 ${rightHandle ? 'justify-end' : 'justify-start'}`}>
-        <button type="button" className={`h-7 w-7 rounded text-zinc-400 hover:bg-surface-3 touch-none select-none cursor-ew-resize ${rightHandle ? '' : '-scale-x-100'}`}
-          aria-label="Resize the camera panel" title="Drag to resize"
-          onPointerDown={startSize} onPointerMove={sizeMove} onPointerUp={sizeEnd} onPointerCancel={sizeEnd} onKeyDown={sizeKeys}>
-          ⤡
-        </button>
-      </div>
     </div>
     </div>
   )
