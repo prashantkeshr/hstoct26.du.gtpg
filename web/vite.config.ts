@@ -22,6 +22,14 @@ const iconVersions = {
   writeBundle: () => writeFileSync('dist/manifest.webmanifest', stamp(readFileSync('dist/manifest.webmanifest', 'utf8'), 'public')),
 }
 
+// Each build is numbered, so an open page can tell that a newer one has been published
+const BUILD = Date.now().toString(36)
+const buildNumber = {
+  name: 'build-number',
+  apply: 'build' as const,
+  writeBundle: () => writeFileSync('dist/version.json', JSON.stringify({ build: BUILD })),
+}
+
 // GitHub Pages serves 404.html for addresses like /auth, so make it a copy of the app
 const appFallback = {
   name: 'spa-fallback',
@@ -52,7 +60,8 @@ const securityPolicy = {
 }
 
 export default defineConfig({
-  plugins: [react(), securityPolicy, iconVersions, appFallback],
+  plugins: [react(), securityPolicy, iconVersions, buildNumber, appFallback],
+  define: { __BUILD__: JSON.stringify(BUILD) },
   base: process.env.VITE_BASE_PATH ?? '/',
   build: {
     outDir: 'dist',

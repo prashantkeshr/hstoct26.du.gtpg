@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { DeviceInfo, ConnectionQuality } from '../types'
+import { getEndpoint, isAuthenticated } from '../services/auth'
 
 // ── Auth store ────────────────────────────────────────────────────────────────
 
@@ -13,9 +14,10 @@ interface AuthState {
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
-  isAuthenticated: false,
+  // Read from the start: a reload must not send a signed-in person to the sign-in page
+  isAuthenticated: isAuthenticated(),
   isLoading: false,
-  endpoint: '',
+  endpoint: getEndpoint() ?? '',
   setAuthenticated: (v) => set({ isAuthenticated: v }),
   setLoading: (v) => set({ isLoading: v }),
   setEndpoint: (v) => set({ endpoint: v }),

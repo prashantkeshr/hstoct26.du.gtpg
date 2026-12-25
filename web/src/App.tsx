@@ -9,6 +9,7 @@ import Workspace from './pages/Workspace'
 import Settings from './pages/Settings'
 import Help from './pages/Help'
 import ProtectedRoute from './components/ProtectedRoute'
+import UpdateNotice from './components/UpdateNotice'
 import { ErrorBoundary, ErrorScreen } from './components/ErrorScreen'
 
 export default function App() {
@@ -38,6 +39,7 @@ export default function App() {
         <Route path="*" element={<ErrorScreen title="Page not found" message="There is nothing at this address." />} />
       </Routes>
     </BrowserRouter>
+    <UpdateNotice />
     </ErrorBoundary>
   )
 }

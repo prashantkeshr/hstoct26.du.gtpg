@@ -1,5 +1,6 @@
 import { getEndpoint } from './auth'
 import { fileKey, openData, sealData, toLinkSafe } from './secure'
+import { holdUpdate } from './update'
 
 export interface SharedFile { id: string; name: string; size: number }
 
@@ -59,20 +60,25 @@ export async function uploadFile(key: () => string, file: File, onProgress: (fra
   const id = newId()
   let offset = 0
   let failures = 0
-  for (;;) {
-    try {
-      const saved = await sendPiece(key(), id, file, path, batch, offset)
-      failures = 0
-      offset = Math.min(file.size, offset + CHUNK)
-      onProgress(file.size ? offset / file.size : 1)
-      if (saved) return saved
-      if (offset >= file.size) throw new Error('The PC did not confirm the file.')
-    } catch (e) {
-      // TypeError means the network failed; a refusal from the PC is not retried
-      if (!(e instanceof TypeError) || ++failures > RETRIES) throw e
-      await wait(2000 * failures)
-      offset = await request(`/upload/${id}`, key()).then((r) => r.json()).then((r) => r.received as number, () => offset)
+  const release = holdUpdate()
+  try {
+    for (;;) {
+      try {
+        const saved = await sendPiece(key(), id, file, path, batch, offset)
+        failures = 0
+        offset = Math.min(file.size, offset + CHUNK)
+        onProgress(file.size ? offset / file.size : 1)
+        if (saved) return saved
+        if (offset >= file.size) throw new Error('The PC did not confirm the file.')
+      } catch (e) {
+        // TypeError means the network failed; a refusal from the PC is not retried
+        if (!(e instanceof TypeError) || ++failures > RETRIES) throw e
+        await wait(2000 * failures)
+        offset = await request(`/upload/${id}`, key()).then((r) => r.json()).then((r) => r.received as number, () => offset)
+      }
     }
+  } finally {
+    release()
   }
 }
 
@@ -113,7 +119,7 @@ const save = (href: string, name: string) => {
   link.click()
 }
 
-export async function downloadFile(key: string, file: SharedFile, report: (text: string) => void = () => {}) {
+async function fetchFile(key: string, file: SharedFile, report: (text: string) => void = () => {}) {
   const secret = fileKey()
   if (!secret) {
     // The browser downloads it itself, so large files are not held in memory
@@ -135,4 +141,13 @@ export async function downloadFile(key: string, file: SharedFile, report: (text:
   const href = URL.createObjectURL(new Blob(parts))
   save(href, file.name)
   window.setTimeout(() => URL.revokeObjectURL(href), 60_000)
+}
+
+export async function downloadFile(key: string, file: SharedFile, report: (text: string) => void = () => {}) {
+  const release = holdUpdate()
+  try {
+    await fetchFile(key, file, report)
+  } finally {
+    release()
+  }
 }

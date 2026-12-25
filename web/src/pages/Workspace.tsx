@@ -10,6 +10,7 @@ import FilesPanel from '../components/FilesPanel'
 import { createAudioPlayer, isAudioPacket, isMicPacket } from '../services/audioPlayer'
 import CameraPanel, { type CameraState } from '../components/CameraPanel'
 import { placeFiles, uploadItems } from '../services/files'
+import { holdUpdate } from '../services/update'
 import { fromDrop, fromFiles, type Item } from '../services/folders'
 import ChatPanel, { type ChatLine } from '../components/ChatPanel'
 import MovableBar from '../components/MovableBar'
@@ -543,6 +544,10 @@ export default function Workspace() {
     endSoundForRecording()
     showToast('Recording saved on this device')
   }
+
+  // Updating reloads the page, which would lose a recording that has not been saved
+  const unsaved = recording !== null
+  useEffect(() => (unsaved ? holdUpdate() : undefined), [unsaved])
 
   const running = recording !== null && !recording.paused
   useEffect(() => {
