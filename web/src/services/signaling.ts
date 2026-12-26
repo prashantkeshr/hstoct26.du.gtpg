@@ -1,5 +1,6 @@
 import type { ServerMessage } from '../types'
-import { getEndpoint, getAccessToken, refreshTokens } from './auth'
+import { getEndpoint, setEndpoint, getAccessToken, refreshTokens } from './auth'
+import { findPc, rememberFinder } from './finder'
 import { deviceInfo } from './deviceInfo'
 import { canPlayVideo } from './videoPlayer'
 import { keepKey, keyFor, openChannel, randomNonce, setFileKey, toBase64, type Channel } from './secure'
@@ -15,7 +16,9 @@ export class SignalingClient {
   private pingInterval: number | null = null
   private reconnectTimeout: number | null = null
   private reconnectAttempts = 0
+  // Long enough for a PC to restart, when it can be found again
   private maxReconnectAttempts = 8
+  private lastKey: string | undefined
   private closed = false
   private renewed = false
   private trustKey: string
@@ -55,6 +58,7 @@ export class SignalingClient {
 
     const ws = this.ws
     const key = keyFor(endpoint, this.deviceId)
+    this.lastKey = key
     const nonce = randomNonce()
     let receiving: Promise<unknown> = Promise.resolve()
     this.channel = null
@@ -83,7 +87,11 @@ export class SignalingClient {
         const msg = JSON.parse(data) as ServerMessage
         if (msg.type === 'AuthOk') {
           if (msg.trust) localStorage.setItem(this.trustKey, msg.trust)
-          if (key) keepKey(this.deviceId, key)
+          if (key) {
+            keepKey(this.deviceId, key)
+            rememberFinder(key, msg.find)
+            this.maxReconnectAttempts = msg.find ? 24 : 8
+          }
           this.reconnectAttempts = 0
           this.renewed = false
           this.onStateChange('connected')
@@ -215,7 +223,15 @@ export class SignalingClient {
 
     const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 30_000)
     this.reconnectAttempts++
-    this.reconnectTimeout = window.setTimeout(() => this.connect(), delay)
+    this.reconnectTimeout = window.setTimeout(async () => {
+      // A few misses may mean the PC restarted and has a new address
+      if (this.reconnectAttempts > 2 && this.lastKey) {
+        const found = await findPc(this.lastKey)
+        if (this.closed) return
+        if (found) setEndpoint(found.url)
+      }
+      this.connect()
+    }, delay)
   }
 
   private clearReconnect(): void {

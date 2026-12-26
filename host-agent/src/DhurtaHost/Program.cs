@@ -75,6 +75,7 @@ public partial class Program
 
             host.StartAsync(cts.Token).GetAwaiter().GetResult();
 
+            host.Services.GetRequiredService<Announcer>().Start();
             if (settings.RemoteAccess) host.Services.GetRequiredService<TunnelService>().Start();
 
             using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ShowSignalName);
@@ -136,6 +137,7 @@ public partial class Program
         builder.Services.AddSingleton<MicrophoneService>();
         builder.Services.AddSingleton<CameraService>();
         builder.Services.AddSingleton<CameraAccess>();
+        builder.Services.AddSingleton<Announcer>();
         builder.Services.AddSingleton<ScreenRecorder>();
         builder.Services.AddSingleton<FileTransferService>();
         builder.Services.AddSingleton<DropTargetService>();

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import Brand from '../components/Brand'
 import { checkEndpoint, login, loginWithKey, setupOwner, getEndpoint, setEndpoint } from '../services/auth'
 import { parseHostLink } from '../services/hostLink'
+import { canFind, findPc } from '../services/finder'
 import { isKnownPc, markKnownPc, rememberKey } from '../services/secure'
 import { useAuthStore } from '../stores'
 import PasswordInput from '../components/PasswordInput'
@@ -34,9 +35,28 @@ export default function Auth() {
   // An address this browser has not signed in to: nothing to type into until the person confirms it
   const [unknownPc, setUnknownPc] = useState('')
 
+  const [finding, setFinding] = useState(false)
+  const [found, setFound] = useState('')
+
+  // Only for a browser whose PC has the lookup turned on; otherwise nothing is asked of anyone
+  const lookUp = async () => {
+    setFinding(true)
+    setFound('')
+    const pc = await findPc()
+    setFinding(false)
+    if (!pc) {
+      setFound('No newer address yet. The PC posts one when it comes online.')
+      return
+    }
+    setEndpointInput(pc.url)
+    setError('')
+    setFound(`Your PC's latest address is filled in (posted ${new Date(pc.time * 1000).toLocaleString()}). Press Connect.`)
+  }
+
   useEffect(() => {
     const saved = getEndpoint()
     if (saved) setEndpointInput(saved)
+    if (canFind()) lookUp()
   }, [])
 
   const handleEndpointCheck = async () => {
@@ -191,6 +211,14 @@ export default function Auth() {
               >
                 {loading ? 'Connecting…' : 'Connect'}
               </button>
+              {canFind() && (
+                <div className="space-y-1">
+                  <button type="button" className="btn-secondary w-full text-sm" disabled={finding} onClick={lookUp}>
+                    {finding ? 'Looking…' : "Find my PC's new address"}
+                  </button>
+                  {found && <p className="text-xs text-zinc-400" role="status">{found}</p>}
+                </div>
+              )}
               <button type="button" onClick={() => setScanning(true)} className="btn-secondary w-full">
                 Scan QR code
               </button>

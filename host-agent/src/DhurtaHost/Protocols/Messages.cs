@@ -79,8 +79,8 @@ public static class ServerMessage
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public static string AuthOk(string sessionId, int w, int h, string? fileKey, bool viewOnly, string? trust, bool camera = false) =>
-        Serialize(new { type = ServerMessageType.AuthOk, camera, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, chat = true, modes = true, fileKey, viewOnly, trust });
+    public static string AuthOk(string sessionId, int w, int h, string? fileKey, bool viewOnly, string? trust, bool camera = false, string? find = null) =>
+        Serialize(new { type = ServerMessageType.AuthOk, find, camera, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, chat = true, modes = true, fileKey, viewOnly, trust });
 
     public static string Waiting() =>
         Serialize(new { type = ServerMessageType.Waiting });

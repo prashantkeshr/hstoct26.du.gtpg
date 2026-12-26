@@ -85,6 +85,7 @@ export interface ServerMessage {
   cameras?: string[]
   current?: number
   paced?: boolean
+  find?: string
   // AuthFail
   reason?: string
   // Error

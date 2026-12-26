@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 
 namespace DhurtaHost.Services;
 
@@ -8,7 +9,13 @@ public sealed class TunnelService : IDisposable
     private readonly IConfiguration _cfg;
     private Process? _cloudflared;
     private string? _ownAddress;
-    private bool _running;
+    private bool _running; // wanted on, whether or not the tunnel program is up right now
+    private readonly object _lock = new();
+    private System.Threading.Timer? _retry;
+    private int _port, _failures;
+    // A test shortens these
+    public TimeSpan RetryStep { get; set; } = TimeSpan.FromSeconds(5);
+    public TimeSpan AddressLimit { get; set; } = TimeSpan.FromSeconds(60);
 
     public string? PublicUrl { get; private set; }
     public event EventHandler<string>? UrlChanged;
@@ -20,29 +27,47 @@ public sealed class TunnelService : IDisposable
     {
         _log = log;
         _cfg = cfg;
+        NetworkChange.NetworkAvailabilityChanged += OnNetworkBack;
+        NetworkChange.NetworkAddressChanged += OnNetworkChanged;
     }
 
     public void Start(int localPort = 8765)
     {
-        if (_running) return;
+        lock (_lock)
+        {
+            if (_running) return;
+            if (FindCloudflared() is null)
+            {
+                _log.LogWarning("cloudflared not found. Tunnel disabled. Install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/");
+                return;
+            }
+            _running = true;
+            _port = localPort;
+            _failures = 0;
+            Launch();
+        }
+    }
+
+    // Always called while holding the lock
+    private void Launch()
+    {
+        _retry?.Dispose();
+        _retry = null;
+        PublicUrl = null;
 
         var exePath = FindCloudflared();
-        if (exePath is null)
-        {
-            _log.LogWarning("cloudflared not found. Tunnel disabled. Install from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/");
-            return;
-        }
+        if (exePath is null) { TryLater(); return; }
 
         var configPath = GetConfigPath();
         // A named tunnel does not print its address, so it is read from the settings file
         _ownAddress = File.Exists(configPath) ? HostnameFrom(File.ReadAllLines(configPath)) : null;
         var args = File.Exists(configPath)
             ? $"tunnel --config \"{configPath}\" run"
-            : $"tunnel --url http://localhost:{localPort}";  // quick tunnel (temp URL)
+            : $"tunnel --url http://localhost:{_port}";  // quick tunnel (temp URL)
 
         _log.LogInformation("Starting cloudflared: {Args}", args);
 
-        _cloudflared = new Process
+        var tunnel = _cloudflared = new Process
         {
             StartInfo = new ProcessStartInfo
             {
@@ -60,17 +85,68 @@ public sealed class TunnelService : IDisposable
         _cloudflared.OutputDataReceived += OnCloudflaredOutput;
         _cloudflared.Exited += (sender, _) =>
         {
-            if (sender != _cloudflared) return;
-            _log.LogWarning("cloudflared process exited");
-            _running = false;
-            PublicUrl = null;
+            lock (_lock)
+            {
+                if (sender != _cloudflared || !_running) return;
+                _log.LogWarning("cloudflared process exited; trying again");
+                PublicUrl = null;
+                TryLater();
+            }
         };
 
-        _running = true;
-        _cloudflared.Start();
-        ChildProcessJob.Add(_cloudflared);
-        _cloudflared.BeginOutputReadLine();
-        _cloudflared.BeginErrorReadLine();
+        try
+        {
+            _cloudflared.Start();
+            ChildProcessJob.Add(_cloudflared);
+            _cloudflared.BeginOutputReadLine();
+            _cloudflared.BeginErrorReadLine();
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            _log.LogWarning(ex, "cloudflared did not start; trying again");
+            TryLater();
+            return;
+        }
+
+        // One that runs on without ever getting an address is ended, which starts a fresh one
+        _retry = new System.Threading.Timer(_ =>
+        {
+            lock (_lock)
+            {
+                if (_running && tunnel == _cloudflared && PublicUrl is null) Kill();
+            }
+        }, null, AddressLimit, Timeout.InfiniteTimeSpan);
+    }
+
+    // Waits a little longer each time, up to a minute, for as long as the tunnel is wanted
+    private void TryLater()
+    {
+        _retry?.Dispose();
+        var wait = RetryStep * Math.Min(12, 1 << Math.Min(_failures++, 4));
+        _retry = new System.Threading.Timer(_ => { lock (_lock) if (_running) Launch(); }, null, wait, Timeout.InfiniteTimeSpan);
+    }
+
+    // The network coming back is a reason to try at once instead of waiting
+    private void OnNetworkBack(object? sender, NetworkAvailabilityEventArgs e) { if (e.IsAvailable) TryNow(); }
+    private void OnNetworkChanged(object? sender, EventArgs e) { if (NetworkInterface.GetIsNetworkAvailable()) TryNow(); }
+
+    private void TryNow()
+    {
+        lock (_lock)
+        {
+            if (!_running || PublicUrl is not null) return;
+            _failures = 0;
+            var down = true;
+            try { down = _cloudflared is null || _cloudflared.HasExited; }
+            catch (InvalidOperationException) { } // it never started
+            if (down) TryLater();
+        }
+    }
+
+    private void Kill()
+    {
+        try { if (_cloudflared is { HasExited: false }) _cloudflared.Kill(entireProcessTree: true); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { } // already gone
     }
 
     private void OnCloudflaredOutput(object sender, DataReceivedEventArgs e)
@@ -110,12 +186,13 @@ public sealed class TunnelService : IDisposable
 
     public void Stop()
     {
-        _running = false;
-        PublicUrl = null;
-        if (_cloudflared is { HasExited: false })
+        lock (_lock)
         {
-            try { _cloudflared.Kill(entireProcessTree: true); }
-            catch { /* already dead */ }
+            _running = false;
+            PublicUrl = null;
+            _retry?.Dispose();
+            _retry = null;
+            Kill();
         }
     }
 
@@ -163,6 +240,8 @@ public sealed class TunnelService : IDisposable
 
     public void Dispose()
     {
+        NetworkChange.NetworkAvailabilityChanged -= OnNetworkBack;
+        NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         Stop();
         _cloudflared?.Dispose();
     }

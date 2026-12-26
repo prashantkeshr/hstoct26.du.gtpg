@@ -46,7 +46,7 @@ const POLICY = [
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
   "worker-src 'self' blob:",
-  "connect-src 'self' https://*.trycloudflare.com wss://*.trycloudflare.com https://*.dhurta.com wss://*.dhurta.com"
+  "connect-src 'self' https://*.trycloudflare.com wss://*.trycloudflare.com https://*.dhurta.com wss://*.dhurta.com https://ntfy.sh"
     + ' http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:*',
   "object-src 'none'",
   "base-uri 'self'",

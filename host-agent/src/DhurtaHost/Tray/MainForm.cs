@@ -13,9 +13,10 @@ public sealed record AgentStatus(
     bool AllowAudio, bool AllowFiles, IReadOnlyList<SharedFile> Shared,
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
     bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode, bool SendVideo,
-    IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl, bool CameraOn, bool SignInPaused, bool CameraPaused);
+    IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl, bool CameraOn, bool SignInPaused, bool CameraPaused,
+    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "");
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption }
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption, FindLink, TelegramAlerts }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
@@ -76,6 +77,12 @@ public sealed class MainForm : Form
     public event Action? CameraPasswordRequested;
     public event Action? CameraOffRequested;
     public event Action? ClearPausesRequested;
+    public event Action? TelegramSetupRequested;
+    public event Action? TelegramOffRequested;
+    private readonly Label _telegramState = Text("Off", 9.5f, Muted);
+    private readonly Label _sendProblem = Text("", 8.5f, Warn);
+    private readonly Button _telegramSet = ActionButton("Set up Telegram…", Card);
+    private readonly Button _telegramOff = ActionButton("Turn Telegram off", Card);
     private readonly Label _pauseState = Text("Nothing is paused", 9.5f, Muted);
     private readonly Button _clearPauses = ActionButton("Unlock now", Card);
     private readonly Label _cameraState = Text("Off", 9.5f, Muted);
@@ -320,6 +327,8 @@ public sealed class MainForm : Form
         data.Click += (_, _) => Launch(DatabaseService.DataDirectory);
 
         _update.Click += (_, _) => UpdateRequested?.Invoke();
+        _telegramSet.Click += (_, _) => TelegramSetupRequested?.Invoke();
+        _telegramOff.Click += (_, _) => TelegramOffRequested?.Invoke();
 
         page.Controls.AddRange([
             Heading("Updates"), _updateState, _update,
@@ -338,6 +347,13 @@ public sealed class MainForm : Form
             Text("Keep history for", 9.5f, Ink), _retention,
             Text("Stored only on this PC: your account (password as a hash), access keys (as hashes), sessions and history. Clipboard text and screen pictures are not saved.", 8.5f, Muted),
             data,
+            Heading("Find this PC after a restart"),
+            Option(AgentOption.FindLink, "Let my paired devices look up the new link (ntfy.sh)"),
+            Text("The new address is encrypted and signed by this PC, then posted to the free ntfy.sh service. ntfy.sh cannot read it, but sees this PC's internet address. Sign in once from each device after turning this on.", 8.5f, Muted),
+            Heading("Telegram messages"), _telegramState, _telegramSet, _telegramOff,
+            Option(AgentOption.TelegramAlerts, "Also message me about sign-ins and connections"),
+            Text("Your own bot sends you the new address, and these alerts if ticked. Telegram can read them. Your password and encryption key are never sent.", 8.5f, Muted),
+            _sendProblem,
             Heading("General"),
             Option(AgentOption.KeepAwake, "Keep PC and screen awake while remote access is on"),
             Text("Uses more battery. Closing the lid or pressing the power button still sleeps the PC.", 8.5f, Muted),
@@ -411,6 +427,13 @@ public sealed class MainForm : Form
         Set(AgentOption.CheckUpdates, s.CheckUpdates);
         Set(AgentOption.SendVideo, s.SendVideo);
         Set(AgentOption.RequireEncryption, s.RequireEncryption);
+        Set(AgentOption.FindLink, s.FindLink);
+        Set(AgentOption.TelegramAlerts, s.TelegramAlerts);
+        _telegramState.Text = s.TelegramOn ? "On" : "Off";
+        _telegramState.ForeColor = s.TelegramOn ? Good : Muted;
+        _telegramSet.Text = s.TelegramOn ? "Change Telegram details…" : "Set up Telegram…";
+        _telegramOff.Visible = s.TelegramOn;
+        _sendProblem.Text = s.SendProblem;
         _cameraState.Text = s.CameraOn ? "On, with its own password" : "Off";
         _cameraState.ForeColor = s.CameraOn ? Good : Muted;
         _cameraSet.Text = s.CameraOn ? "Change the camera password…" : "Set a camera password…";

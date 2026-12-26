@@ -17,6 +17,11 @@ export function rememberKey(link: string): void {
   if (host && key && /^[\w-]{43}$/.test(key)) localStorage.setItem(STORE, JSON.stringify({ ...stored(), [trim(host)]: key }))
 }
 
+/** Files a key under a new address of the same PC. */
+export function fileKeyUnder(endpoint: string, key: string): void {
+  localStorage.setItem(STORE, JSON.stringify({ ...stored(), [trim(endpoint)]: key }))
+}
+
 // PCs this browser has signed in to. A link to any other one gets a warning before the password is asked for
 const KNOWN = 'dh_known'
 const known = (): string[] => {

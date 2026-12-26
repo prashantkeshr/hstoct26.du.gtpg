@@ -90,6 +90,13 @@ $sc.Save()`}
               red notice with a Stop button. Only use it where the people around the PC know about it.
             </p>
             <p>
+              <strong className="text-zinc-200">Finding your PC after a restart.</strong>{' '}
+              Your link changes when the PC restarts. In Dhurta Host under Settings you can let paired devices look up the
+              new one (an encrypted, signed note on ntfy.sh), or have your own Telegram bot message it to you. Both are off
+              until you turn them on. After turning on the lookup, sign in once from each device. The PC comes online only
+              after someone has signed in to Windows.
+            </p>
+            <p>
               <strong className="text-zinc-200">Lock screen and admin prompts.</strong>{' '}
               Off unless you turn it on at the PC, under Security in Dhurta Host. It adds a helper with full system rights,
               so a connected device can unlock the PC and approve admin prompts. A harmful program already on the PC could

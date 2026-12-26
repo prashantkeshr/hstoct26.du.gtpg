@@ -22,6 +22,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly EncryptionKey _key;
     private readonly SecureDesktop _secureDesktop;
     private readonly CameraAccess _cameraAccess;
+    private readonly Announcer _announcer;
     private readonly RateLimiterService _limiter;
     private CameraNotice? _cameraNotice;
     private Release? _newer;
@@ -57,6 +58,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _key = services.GetRequiredService<EncryptionKey>();
         _secureDesktop = services.GetRequiredService<SecureDesktop>();
         _cameraAccess = services.GetRequiredService<CameraAccess>();
+        _announcer = services.GetRequiredService<Announcer>();
         _limiter = services.GetRequiredService<RateLimiterService>();
         Application.AddMessageFilter(new RemoteInputBlocker());
 
@@ -136,6 +138,12 @@ public sealed class TrayApplicationContext : ApplicationContext
             Refresh();
         };
         _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
+        _form.TelegramSetupRequested += () =>
+        {
+            if (SecurityDialogs.Telegram(_form, _announcer)) Record("Telegram messages set up");
+            Refresh();
+        };
+        _form.TelegramOffRequested += () => { Record("Telegram messages turned off"); _announcer.TelegramOff(); Refresh(); };
         _form.CameraOffRequested += () => { _cameraAccess.TurnOff(); Record("Camera sharing turned off"); Refresh(); };
         _sessions.CameraViewersChanged += watchers => _form.BeginInvoke(() => ShowCameraNotice(watchers));
         _form.ForgetDevicesRequested += () => { _security.ForgetAll(); Record("Trusted devices forgotten"); Refresh(); };
@@ -408,7 +416,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.AskBeforeConnect, _security.TwoFactorOn, _security.Trusted.Count,
             _settings.CheckUpdates, _updateStatus,
             _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode, _settings.SendVideo,
-            _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked));
+            _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked,
+            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem));
 
         var live = _sessions.Connections.Select(c => c.Id).ToHashSet();
         foreach (var (id, chat) in _chats)
@@ -443,6 +452,11 @@ public sealed class TrayApplicationContext : ApplicationContext
                 if (value) _sessions.DisconnectAll();
                 break;
             case AgentOption.CheckUpdates: _settings.CheckUpdates = value; break;
+            case AgentOption.FindLink:
+                _announcer.FindLink = value;
+                Record(value ? "Link lookup turned on" : "Link lookup turned off");
+                break;
+            case AgentOption.TelegramAlerts: _announcer.TelegramAlerts = value; break;
             case AgentOption.AskBeforeConnect:
                 _settings.AskBeforeConnect = value;
                 Record(value ? "Approval turned on" : "Approval turned off");

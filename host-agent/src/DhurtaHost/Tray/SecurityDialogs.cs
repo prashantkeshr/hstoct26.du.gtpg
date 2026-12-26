@@ -95,6 +95,51 @@ internal static class SecurityDialogs
         return form.ShowDialog(owner) == DialogResult.OK;
     }
 
+    public static bool Telegram(IWin32Window owner, Announcer announcer)
+    {
+        var (form, page) = Window("Telegram messages");
+        using var _ = form;
+        var token = Field(password: true);
+        var chat = Field(password: false);
+        chat.Text = announcer.TelegramChat;
+        var note = Note("", Color.FromArgb(248, 113, 113));
+        Button find = null!, save = null!;
+        find = Button("Find my chat number", Card, async () =>
+        {
+            if (!Announcer.IsToken(token.Text.Trim())) { note.Text = "Paste the whole token BotFather gave you."; return; }
+            find.Enabled = false;
+            note.Text = "Asking Telegram…";
+            var found = await announcer.FindChat(token.Text.Trim());
+            if (form.IsDisposed) return;
+            find.Enabled = true;
+            if (found is null) { note.Text = "No message found. Open your bot, press Start, then try again."; return; }
+            chat.Text = found.Value.Chat;
+            note.Text = $"Found: {found.Value.Name}. Save only if that is you.";
+        });
+        save = Button("Send a test and save", Accent, async () =>
+        {
+            var (t, c) = (token.Text.Trim(), chat.Text.Trim());
+            if (!Announcer.IsToken(t)) { note.Text = "Paste the whole token BotFather gave you."; return; }
+            if (!Announcer.IsChat(c)) { note.Text = "The chat number is digits only."; return; }
+            save.Enabled = false;
+            note.Text = "Sending…";
+            var problem = await announcer.Test(t, c);
+            if (form.IsDisposed) return;
+            save.Enabled = true;
+            if (problem is not null) { note.Text = problem; return; }
+            announcer.SetTelegram(t, c);
+            form.DialogResult = DialogResult.OK;
+        });
+        page.Controls.AddRange([
+            Note("1. In Telegram, open @BotFather, send /newbot and follow it.", Ink),
+            Note("2. Paste the token it gives you:", Ink), token,
+            Note("3. Open your new bot and press Start. Then:", Ink), find,
+            Note("Chat number", Ink), chat, note, save,
+            Note("The token is stored encrypted on this PC.", Muted),
+        ]);
+        return form.ShowDialog(owner) == DialogResult.OK;
+    }
+
     public static void SetUpTwoFactor(IWin32Window owner, SecurityService security, string deviceName)
     {
         var (form, page) = Window("Turn on two-step sign-in");

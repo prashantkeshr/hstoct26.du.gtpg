@@ -38,6 +38,7 @@ public sealed class WebSocketHandler
     private readonly CameraService _camera;
     private readonly MicrophoneService _microphone;
     private readonly CameraAccess _cameraAccess;
+    private readonly Announcer _announcer;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<WebSocket, CameraFeed> _feeds = new();
     private readonly SemaphoreSlim _asking = new(1, 1);
     private int _waiting;
@@ -82,7 +83,7 @@ public sealed class WebSocketHandler
         AuthService auth, DatabaseService db, RateLimiterService limiter,
         ScreenCaptureService capture, InputService input,
         ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, AudioService audio,
-        CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess,
+        CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess, Announcer announcer,
         FileTransferService files, SecurityService security, EncryptionKey key, ILogger<WebSocketHandler> log)
     {
         _key = key;
@@ -99,6 +100,7 @@ public sealed class WebSocketHandler
         _camera = camera;
         _microphone = microphone;
         _cameraAccess = cameraAccess;
+        _announcer = announcer;
         cameraAccess.Changed += StopCamera;
         _files = files;
         _log = log;
@@ -276,7 +278,8 @@ public sealed class WebSocketHandler
 
             await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h,
                 fileKey = viewOnly ? null : _files.Grant(client, channel?.FileKey), viewOnly, newTrust,
-                camera: !viewOnly && channel is not null && _cameraAccess.IsOn), ct);
+                camera: !viewOnly && channel is not null && _cameraAccess.IsOn,
+                find: channel is not null ? _announcer.PublicKey : null), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h, ScreenCaptureService.ScreenCount, _capture.SelectedScreen), ct);
 
             var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now, client.Details);

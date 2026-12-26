@@ -83,8 +83,12 @@ public sealed class AccessLog : IDisposable
         if ((long)check.ExecuteScalar()! == 0) Run("ALTER TABLE access_log ADD COLUMN details TEXT NOT NULL DEFAULT ''");
     }
 
+    /// <summary>Raised for every event, whether or not history is kept, so alerts still go out.</summary>
+    public event Action<string, ClientInfo>? Added;
+
     public void Add(string evt, ClientInfo client)
     {
+        Added?.Invoke(evt, client);
         if (!_settings.RecordHistory) return;
         Run("INSERT INTO access_log(at,event,device,ip,details) VALUES(@p0,@p1,@p2,@p3,@p4)",
             DateTime.UtcNow.ToString("O"), evt, client.Device, client.Ip, client.Details);
