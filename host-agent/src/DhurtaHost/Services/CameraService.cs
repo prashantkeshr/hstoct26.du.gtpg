@@ -199,29 +199,28 @@ public sealed class CameraService : IDisposable
     }
 }
 
-/// <summary>The separate password for camera and microphone. Nothing is shared until it is set on this PC.</summary>
-public sealed class CameraAccess(DatabaseService db, AuthService auth)
+/// <summary>A separate password set at this PC. Nothing behind it works until it is set.</summary>
+public class PasswordGate(DatabaseService db, AuthService auth, string setting, string name, string off)
 {
-    private const string Setting = "camera_password";
     private readonly object _lock = new();
     private int _wrong;
     private DateTime _lockedUntil;
 
-    /// <summary>Raised when the password is changed or removed, so whoever is watching is stopped.</summary>
+    /// <summary>Raised when the password is changed or removed, so whoever is using it is stopped.</summary>
     public event Action? Changed;
 
-    public bool IsOn => !string.IsNullOrEmpty(db.GetConfig(Setting));
+    public bool IsOn => !string.IsNullOrEmpty(db.GetConfig(setting));
 
     public void Set(string password)
     {
-        db.SetConfig(Setting, auth.HashPassword(password));
-        lock (_lock) { _wrong = 0; _lockedUntil = default; }
+        db.SetConfig(setting, auth.HashPassword(password));
+        Unlock();
         Changed?.Invoke();
     }
 
     public void TurnOff()
     {
-        db.SetConfig(Setting, "");
+        db.SetConfig(setting, "");
         Changed?.Invoke();
     }
 
@@ -234,11 +233,19 @@ public sealed class CameraAccess(DatabaseService db, AuthService auth)
     {
         lock (_lock)
         {
-            if (db.GetConfig(Setting) is not { Length: > 0 } stored) return "Camera sharing is off on the PC.";
+            if (db.GetConfig(setting) is not { Length: > 0 } stored) return off;
             if (DateTime.UtcNow < _lockedUntil) return "Too many wrong passwords. Try again in 15 minutes.";
             if (!string.IsNullOrEmpty(password) && auth.VerifyPassword(password, stored)) { _wrong = 0; return null; }
             if (++_wrong >= 5) { _wrong = 0; _lockedUntil = DateTime.UtcNow.AddMinutes(15); }
-            return "Wrong camera password.";
+            return $"Wrong {name} password.";
         }
     }
 }
+
+/// <summary>For the camera and microphone.</summary>
+public sealed class CameraAccess(DatabaseService db, AuthService auth)
+    : PasswordGate(db, auth, "camera_password", "camera", "Camera sharing is off on the PC.");
+
+/// <summary>For using Dhurta Host's own window from a connected device.</summary>
+public sealed class AppAccess(DatabaseService db, AuthService auth)
+    : PasswordGate(db, auth, "app_password", "Dhurta Host", "Remote use of Dhurta Host is off on the PC.");

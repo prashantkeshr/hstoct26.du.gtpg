@@ -39,6 +39,13 @@ public sealed class WebSocketHandler
     private readonly MicrophoneService _microphone;
     private readonly CameraAccess _cameraAccess;
     private readonly Announcer _announcer;
+    private readonly AppAccess _appAccess;
+    // Connections that gave the Dhurta Host password
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<WebSocket, bool> _owners = new();
+
+    /// <summary>Raised when a device is let into Dhurta Host itself, and when it asks for a restart.</summary>
+    public event Action<ClientInfo>? AppUnlocked;
+    public event Action? RestartRequested;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<WebSocket, CameraFeed> _feeds = new();
     private readonly SemaphoreSlim _asking = new(1, 1);
     private int _waiting;
@@ -83,7 +90,7 @@ public sealed class WebSocketHandler
         AuthService auth, DatabaseService db, RateLimiterService limiter,
         ScreenCaptureService capture, InputService input,
         ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, AudioService audio,
-        CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess, Announcer announcer,
+        CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess, Announcer announcer, AppAccess appAccess,
         FileTransferService files, SecurityService security, EncryptionKey key, ILogger<WebSocketHandler> log)
     {
         _key = key;
@@ -101,6 +108,8 @@ public sealed class WebSocketHandler
         _microphone = microphone;
         _cameraAccess = cameraAccess;
         _announcer = announcer;
+        _appAccess = appAccess;
+        appAccess.Changed += LockApp;
         cameraAccess.Changed += StopCamera;
         _files = files;
         _log = log;
@@ -279,7 +288,8 @@ public sealed class WebSocketHandler
             await SendTextAsync(ws, ServerMessage.AuthOk(sessionId, w, h,
                 fileKey = viewOnly ? null : _files.Grant(client, channel?.FileKey), viewOnly, newTrust,
                 camera: !viewOnly && channel is not null && _cameraAccess.IsOn,
-                find: channel is not null ? _announcer.PublicKey : null), ct);
+                find: channel is not null ? _announcer.PublicKey : null,
+                app: !viewOnly && channel is not null && _appAccess.IsOn && _settings.AllowInput), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h, ScreenCaptureService.ScreenCount, _capture.SelectedScreen), ct);
 
             var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now, client.Details);
@@ -355,6 +365,7 @@ public sealed class WebSocketHandler
             if (onPicture is not null) _capture.RawFrame -= onPicture;
             encoder?.Dispose();
             _outboxes.TryRemove(connectionId, out _);
+            _owners.TryRemove(ws, out _);
             _videos.TryRemove(ws, out _);
             // A mode belongs to the viewer who chose it
             if (_modeOwner == ws) ApplyMode(null, null);
@@ -590,6 +601,7 @@ public sealed class WebSocketHandler
                 }
                 else if (clientMsg.Type == ClientMessageType.Mode) ApplyMode(ws, clientMsg.Text);
                 else if (clientMsg.Type == ClientMessageType.Camera) await HandleCameraAsync(ws, clientMsg, viewOnly, ct);
+                else if (clientMsg.Type == ClientMessageType.App) await HandleAppAsync(ws, clientMsg, viewOnly, ct);
                 else if (clientMsg.Type == ClientMessageType.SelectScreen)
                 {
                     if (viewOnly) continue;
@@ -636,27 +648,27 @@ public sealed class WebSocketHandler
 
             // ── Input events ───────────────────────────────────────────────
             case ClientMessageType.MouseMove:
-                _input.MouseMove(msg.X, msg.Y);
+                As(ws, () => _input.MouseMove(msg.X, msg.Y));
                 break;
 
             case ClientMessageType.MouseButton:
-                _input.MouseButton(msg.Button ?? "left", msg.Down);
+                As(ws, () => _input.MouseButton(msg.Button ?? "left", msg.Down));
                 break;
 
             case ClientMessageType.MouseScroll:
-                _input.MouseScroll(msg.DeltaX, msg.DeltaY);
+                As(ws, () => _input.MouseScroll(msg.DeltaX, msg.DeltaY));
                 break;
 
             case ClientMessageType.KeyDown:
-                _input.KeyEvent(msg.Key, msg.Code, down: true);
+                As(ws, () => _input.KeyEvent(msg.Key, msg.Code, down: true));
                 break;
 
             case ClientMessageType.KeyUp:
-                _input.KeyEvent(msg.Key, msg.Code, down: false);
+                As(ws, () => _input.KeyEvent(msg.Key, msg.Code, down: false));
                 break;
 
             case ClientMessageType.TextInput:
-                if (!string.IsNullOrEmpty(msg.Text)) _input.TypeText(msg.Text);
+                if (!string.IsNullOrEmpty(msg.Text)) As(ws, () => _input.TypeText(msg.Text));
                 break;
 
             // Clipboard can be locked by another app; that must not end the session
@@ -694,6 +706,50 @@ public sealed class WebSocketHandler
                 await SendTextAsync(ws, ServerMessage.Error("UNKNOWN_MESSAGE", $"Unknown: {msg.Type}"), ct);
                 break;
         }
+    }
+
+    // ── Dhurta Host itself ───────────────────────────────────────────────────────
+
+    private void As(WebSocket ws, Action input)
+    {
+        InputService.OwnerInput = _owners.ContainsKey(ws);
+        try { input(); }
+        finally { InputService.OwnerInput = false; }
+    }
+
+    private async Task HandleAppAsync(WebSocket ws, ClientMessage msg, bool viewOnly, CancellationToken ct)
+    {
+        if (msg.Button == "lock") { _owners.TryRemove(ws, out _); await SendTextAsync(ws, ServerMessage.App(false), ct); return; }
+        if (_connected.Values.FirstOrDefault(c => c.Socket == ws).Info is not { } connection) return;
+        var who = new ClientInfo(connection.Ip, connection.Device);
+
+        var refusal = viewOnly || !_settings.AllowInput ? "This connection can only watch."
+            : !Channels.TryGetValue(ws, out _) ? "This needs an encrypted connection. Open the PC's copied link or scan its code."
+            : msg.Button == "restart" ? (_owners.ContainsKey(ws) ? null : "Enter the Dhurta Host password first.")
+            : _appAccess.Check(msg.Text);
+        if (refusal is not null)
+        {
+            if (refusal.StartsWith("Wrong")) _accessLog.Add("Wrong Dhurta Host password", who);
+            await SendTextAsync(ws, ServerMessage.Error("APP", refusal), ct);
+            return;
+        }
+        if (msg.Button == "restart")
+        {
+            _accessLog.Add("Restart asked from a connected device", who);
+            RestartRequested?.Invoke();
+            return;
+        }
+        _owners[ws] = true;
+        _accessLog.Add("Dhurta Host unlocked from a connected device", who);
+        AppUnlocked?.Invoke(who);
+        await SendTextAsync(ws, ServerMessage.App(true), ct);
+    }
+
+    private void LockApp()
+    {
+        foreach (var ws in _owners.Keys)
+            _owners.TryRemove(ws, out _);
+        foreach (var box in _outboxes.Values) box.Signal(ServerMessage.App(false));
     }
 
     // ── I/O helpers ───────────────────────────────────────────────────────────────

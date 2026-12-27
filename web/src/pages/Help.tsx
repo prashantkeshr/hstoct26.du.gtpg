@@ -97,6 +97,11 @@ $sc.Save()`}
               after someone has signed in to Windows.
             </p>
             <p>
+              <strong className="text-zinc-200">Using Dhurta Host from your device.</strong>{' '}
+              Off until you set a password for it at the PC, under Security. After entering it under "PC app" in a session,
+              you can click in Dhurta Host's window and restart it. Whoever knows that password can change every setting.
+            </p>
+            <p>
               <strong className="text-zinc-200">Lock screen and admin prompts.</strong>{' '}
               Off unless you turn it on at the PC, under Security in Dhurta Host. It adds a helper with full system rights,
               so a connected device can unlock the PC and approve admin prompts. A harmful program already on the PC could

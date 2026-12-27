@@ -14,9 +14,9 @@ public sealed record AgentStatus(
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
     bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode, bool SendVideo,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl, bool CameraOn, bool SignInPaused, bool CameraPaused,
-    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "");
+    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "", bool AppAccessOn = false, bool SelfRepair = true);
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption, FindLink, TelegramAlerts }
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption, FindLink, TelegramAlerts, SelfRepair }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
@@ -76,6 +76,13 @@ public sealed class MainForm : Form
     public event Action<bool>? SecureControlRequested;
     public event Action? CameraPasswordRequested;
     public event Action? CameraOffRequested;
+    public event Action? AppPasswordRequested;
+    public event Action? AppAccessOffRequested;
+    public event Action? RestartRequested;
+    private readonly Label _appState = Text("Off", 9.5f, Muted);
+    private readonly Button _appSet = ActionButton("Set a Dhurta Host password…", Card);
+    private readonly Button _appOff = ActionButton("Turn remote use off", Card);
+    private readonly Button _restart = ActionButton("Restart Dhurta Host", Card);
     public event Action? ClearPausesRequested;
     public event Action? TelegramSetupRequested;
     public event Action? TelegramOffRequested;
@@ -278,6 +285,8 @@ public sealed class MainForm : Form
             if (Confirm("Forget every trusted device? Each will need your approval again.")) ForgetDevicesRequested?.Invoke();
         };
         _password.Click += (_, _) => ChangePasswordRequested?.Invoke();
+        _appSet.Click += (_, _) => AppPasswordRequested?.Invoke();
+        _appOff.Click += (_, _) => AppAccessOffRequested?.Invoke();
         _clearPauses.Click += (_, _) => ClearPausesRequested?.Invoke();
         _cameraSet.Click += (_, _) => CameraPasswordRequested?.Invoke();
         _cameraOff.Click += (_, _) => CameraOffRequested?.Invoke();
@@ -301,7 +310,9 @@ public sealed class MainForm : Form
             Text("The QR code and Copy button carry a key that the tunnel never sees. Devices connect by scanning or by opening the copied link; keep both private.", 8.5f, Muted),
             newKey,
             Heading("Wrong passwords"), _pauseState, _clearPauses,
-            Text("Too many wrong passwords pause sign-in or the camera for 15 minutes. This lifts the pause without restarting.", 8.5f, Muted),
+            Text("Too many wrong passwords pause sign-in, the camera or remote use for 15 minutes. This lifts the pause without restarting.", 8.5f, Muted),
+            Heading("Use Dhurta Host from a connected device"), _appState, _appSet, _appOff,
+            Text("With its own password, a connected device can click and type in this window: every setting, including passwords and protections. Off = this window ignores remote clicks.", 8.5f, Muted),
             Heading("Camera and microphone"), _cameraState, _cameraSet, _cameraOff,
             Text("With its own password, a connected device can see and hear around this PC. A red notice stays on screen while it does.", 8.5f, Muted),
             Heading("Lock screen and admin prompts"), _secureState, _secure,
@@ -327,6 +338,7 @@ public sealed class MainForm : Form
         data.Click += (_, _) => Launch(DatabaseService.DataDirectory);
 
         _update.Click += (_, _) => UpdateRequested?.Invoke();
+        _restart.Click += (_, _) => RestartRequested?.Invoke();
         _telegramSet.Click += (_, _) => TelegramSetupRequested?.Invoke();
         _telegramOff.Click += (_, _) => TelegramOffRequested?.Invoke();
 
@@ -358,6 +370,9 @@ public sealed class MainForm : Form
             Option(AgentOption.KeepAwake, "Keep PC and screen awake while remote access is on"),
             Text("Uses more battery. Closing the lid or pressing the power button still sleeps the PC.", 8.5f, Muted),
             Option(AgentOption.StartWithWindows, "Start with Windows"),
+            Option(AgentOption.SelfRepair, "Restart on its own if it stops working"),
+            Text("A new link is made when this happens, as after any restart.", 8.5f, Muted),
+            _restart,
         ]);
         return page;
     }
@@ -434,15 +449,20 @@ public sealed class MainForm : Form
         _telegramSet.Text = s.TelegramOn ? "Change Telegram details…" : "Set up Telegram…";
         _telegramOff.Visible = s.TelegramOn;
         _sendProblem.Text = s.SendProblem;
+        Set(AgentOption.SelfRepair, s.SelfRepair);
+        _appState.Text = s.AppAccessOn ? "On, with its own password" : "Off";
+        _appState.ForeColor = s.AppAccessOn ? Good : Muted;
+        _appSet.Text = s.AppAccessOn ? "Change the Dhurta Host password…" : "Set a Dhurta Host password…";
+        _appOff.Visible = s.AppAccessOn;
         _cameraState.Text = s.CameraOn ? "On, with its own password" : "Off";
         _cameraState.ForeColor = s.CameraOn ? Good : Muted;
         _cameraSet.Text = s.CameraOn ? "Change the camera password…" : "Set a camera password…";
         _cameraOff.Visible = s.CameraOn;
         _pauseState.Text = (s.SignInPaused, s.CameraPaused) switch
         {
-            (true, true) => "Sign-in and the camera are paused",
+            (true, true) => "Sign-in and a second password are paused",
             (true, false) => "Sign-in is paused",
-            (false, true) => "The camera is paused",
+            (false, true) => "The camera or app password is paused",
             _ => "Nothing is paused",
         };
         _pauseState.ForeColor = s.SignInPaused || s.CameraPaused ? Color.FromArgb(251, 191, 36) : Muted;

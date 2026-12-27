@@ -8,6 +8,7 @@ namespace DhurtaHost.Tray;
 internal sealed class RemoteInputBlocker : IMessageFilter
 {
     public bool PreFilterMessage(ref Message m) =>
+        // Input from a device that gave the Dhurta Host password carries another mark and passes
         m.Msg is (>= 0x100 and <= 0x109) or (>= 0x200 and <= 0x20E) or (>= 0xA0 and <= 0xAD)
         && GetMessageExtraInfo() == InputService.RemoteTag;
 
@@ -73,15 +74,24 @@ internal static class SecurityDialogs
         return form.ShowDialog(owner) == DialogResult.OK;
     }
 
-    public static bool CameraPassword(IWin32Window owner, Func<string, bool> isSignInPassword, Action<string> save)
+    public static bool CameraPassword(IWin32Window owner, Func<string, bool> isSignInPassword, Action<string> save) =>
+        SeparatePassword(owner, "Camera password", "A separate password for camera and microphone (at least 8 characters)",
+            "Whoever knows it, and can sign in, can see and hear around this PC.", isSignInPassword, save);
+
+    public static bool AppPassword(IWin32Window owner, Func<string, bool> isSignInPassword, Action<string> save) =>
+        SeparatePassword(owner, "Dhurta Host password", "A password for using Dhurta Host itself from a connected device (at least 8 characters)",
+            "Whoever knows it, and can sign in, can change every setting here, including passwords and protections.", isSignInPassword, save);
+
+    private static bool SeparatePassword(IWin32Window owner, string title, string ask, string warning,
+        Func<string, bool> isSignInPassword, Action<string> save)
     {
-        var (form, page) = Window("Camera password");
+        var (form, page) = Window(title);
         using var _ = form;
         var first = Field(password: true);
         var second = Field(password: true);
         var problem = Note("", Color.FromArgb(248, 113, 113));
         page.Controls.AddRange([
-            Note("A separate password for camera and microphone (at least 8 characters)", Ink), first,
+            Note(ask, Ink), first,
             Note("Repeat it", Ink), second, problem,
             Button("Save", Accent, () =>
             {
@@ -90,7 +100,7 @@ internal static class SecurityDialogs
                 else if (isSignInPassword(first.Text)) problem.Text = "Use one that differs from your sign-in password.";
                 else { save(first.Text); form.DialogResult = DialogResult.OK; }
             }),
-            Note("Whoever knows it, and can sign in, can see and hear around this PC.", Muted),
+            Note(warning, Muted),
         ]);
         return form.ShowDialog(owner) == DialogResult.OK;
     }

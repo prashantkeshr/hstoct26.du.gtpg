@@ -50,6 +50,7 @@ export const ServerMessageType = {
   Hello: 'Hello',
   Typing: 'Typing',
   Camera: 'Camera',
+  App: 'App',
   ClipboardText: 'ClipboardText',
   Pong: 'Pong',
   Error: 'Error',
@@ -86,6 +87,8 @@ export interface ServerMessage {
   current?: number
   paced?: boolean
   find?: string
+  app?: boolean
+  unlocked?: boolean
   // AuthFail
   reason?: string
   // Error

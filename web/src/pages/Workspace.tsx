@@ -9,6 +9,7 @@ import Troubleshooting from '../components/Troubleshooting'
 import FilesPanel from '../components/FilesPanel'
 import { createAudioPlayer, isAudioPacket, isMicPacket } from '../services/audioPlayer'
 import CameraPanel, { type CameraState } from '../components/CameraPanel'
+import AppPanel from '../components/AppPanel'
 import { placeFiles, uploadItems } from '../services/files'
 import { holdUpdate } from '../services/update'
 import { fromDrop, fromFiles, type Item } from '../services/folders'
@@ -72,6 +73,7 @@ export default function Workspace() {
   const [remote, setRemote] = useState({ audio: false, fileKey: '' })
   const [cameraAllowed, setCameraAllowed] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
+  const [appRemote, setAppRemote] = useState({ allowed: false, open: false, unlocked: false, problem: '' })
   const [camera, setCamera] = useState<CameraState>({ on: false, cameras: [], current: 0, problem: '' })
   const [listening, setListening] = useState(true)
   const [cameraMode, setCameraMode] = useState(() => localStorage.getItem('dh_camera_mode') ?? 'balanced')
@@ -249,6 +251,7 @@ export default function Workspace() {
         fileKeyRef.current = msg.fileKey ?? ''
         // A new connection needs the camera password again
         setCameraAllowed(!!msg.camera)
+        setAppRemote({ allowed: !!msg.app, open: false, unlocked: false, problem: '' })
         setCamera({ on: false, cameras: [], current: 0, problem: '' })
         micRef.current?.close()
         micRef.current = null
@@ -326,6 +329,10 @@ export default function Workspace() {
         setErrorMsg(msg.reason ?? 'Authentication failed. Please sign in again.')
         break
 
+      case ServerMessageType.App:
+        setAppRemote((a) => ({ ...a, unlocked: !!msg.unlocked, problem: '' }))
+        break
+
       case ServerMessageType.Camera:
         cameraPacedRef.current = !!msg.paced
         setCamera({ on: !!msg.on, cameras: msg.cameras ?? [], current: msg.current ?? 0, problem: '', paced: !!msg.paced })
@@ -336,6 +343,10 @@ export default function Workspace() {
         break
 
       case ServerMessageType.Error:
+        if (msg.code === 'APP') {
+          setAppRemote((a) => ({ ...a, problem: msg.message ?? 'Dhurta Host could not be unlocked.' }))
+          break
+        }
         if (msg.code === 'CAMERA') {
           setCamera((c) => ({ ...c, problem: msg.message ?? 'The camera could not be started.' }))
           break
@@ -702,6 +713,11 @@ export default function Workspace() {
         onListen={() => { micRef.current?.setAudible(!listening); setListening(!listening) }}
         onStop={stopCamera}
         onClose={() => { if (camera.on) stopCamera(); setCameraOpen(false) }} />}
+      {appRemote.open && state === 'streaming' && <AppPanel unlocked={appRemote.unlocked} problem={appRemote.problem}
+        onUnlock={(password) => { setAppRemote((a) => ({ ...a, problem: '' })); send({ type: 'App', text: password }) }}
+        onLock={() => send({ type: 'App', button: 'lock' })}
+        onRestart={() => { send({ type: 'App', button: 'restart' }); showToast('Restarting Dhurta Host on the PC') }}
+        onClose={() => setAppRemote((a) => ({ ...a, open: false }))} />}
       {recordMenu && state === 'streaming' && (
         <div className="absolute top-24 left-1/2 -translate-x-1/2 z-30 card !p-2 w-64 space-y-1" role="menu" aria-label="Record">
           <button type="button" role="menuitem" className="btn-secondary w-full text-xs" onClick={() => record('picture')}>Picture only</button>
@@ -792,6 +808,8 @@ export default function Workspace() {
                 {recording && <button type="button" className={toolButton} onClick={pauseRecording}>{recording.paused ? 'Resume' : 'Pause'}</button>}
                 {cameraAllowed && <button type="button" className={`${toolButton} ${camera.on ? '!text-red-400' : ''}`} aria-pressed={cameraOpen}
                   onClick={() => { if (cameraOpen && camera.on) stopCamera(); setCameraOpen((o) => !o) }}>Camera</button>}
+                {appRemote.allowed && <button type="button" className={toolButton} aria-pressed={appRemote.open}
+                  onClick={() => setAppRemote((a) => ({ ...a, open: !a.open }))}>PC app</button>}
                 <button type="button" className={toolButton} title="Save a picture of the screen to this device"
                   onClick={() => { if (canvasRef.current) { saveScreenshot(canvasRef.current); showToast('Screenshot saved') } }}>Screenshot</button>
                 <button type="button" className={toolButton} aria-pressed={sound} onClick={toggleSound}>{sound ? 'Sound on' : 'Sound'}</button>

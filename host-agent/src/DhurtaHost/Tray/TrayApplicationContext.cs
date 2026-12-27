@@ -23,6 +23,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly SecureDesktop _secureDesktop;
     private readonly CameraAccess _cameraAccess;
     private readonly Announcer _announcer;
+    private readonly AppAccess _appAccess;
+    private Watchdog? _watchdog;
     private readonly RateLimiterService _limiter;
     private CameraNotice? _cameraNotice;
     private Release? _newer;
@@ -59,6 +61,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _secureDesktop = services.GetRequiredService<SecureDesktop>();
         _cameraAccess = services.GetRequiredService<CameraAccess>();
         _announcer = services.GetRequiredService<Announcer>();
+        _appAccess = services.GetRequiredService<AppAccess>();
+        var port = services.GetRequiredService<IConfiguration>().GetValue("Port", 8765);
         _limiter = services.GetRequiredService<RateLimiterService>();
         Application.AddMessageFilter(new RemoteInputBlocker());
 
@@ -137,13 +141,30 @@ public sealed class TrayApplicationContext : ApplicationContext
                 Record("Camera password set");
             Refresh();
         };
-        _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
+        _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); _appAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
         _form.TelegramSetupRequested += () =>
         {
             if (SecurityDialogs.Telegram(_form, _announcer)) Record("Telegram messages set up");
             Refresh();
         };
         _form.TelegramOffRequested += () => { Record("Telegram messages turned off"); _announcer.TelegramOff(); Refresh(); };
+        _form.AppPasswordRequested += () =>
+        {
+            var owner = _db.GetOwner();
+            if (SecurityDialogs.AppPassword(_form, password => owner is not null && _auth.VerifyPassword(password, owner.PasswordHash), _appAccess.Set))
+                Record("Dhurta Host password set");
+            Refresh();
+        };
+        _form.AppAccessOffRequested += () => { _appAccess.TurnOff(); Record("Remote use of Dhurta Host turned off"); Refresh(); };
+        _form.RestartRequested += () => Restart("Restarted at the PC");
+        _sessions.RestartRequested += () => _form.BeginInvoke(() => Restart("Restarted from a connected device"));
+        // Bring the window up, so it is there in the picture the device is watching
+        _sessions.AppUnlocked += who => _form.BeginInvoke(() =>
+        {
+            ShowWindow();
+            _tray.ShowBalloonTip(6000, "Dhurta Host is being used remotely", $"{who.Device} entered its password.", ToolTipIcon.Warning);
+        });
+        _watchdog = StartWatchdog(port);
         _form.CameraOffRequested += () => { _cameraAccess.TurnOff(); Record("Camera sharing turned off"); Refresh(); };
         _sessions.CameraViewersChanged += watchers => _form.BeginInvoke(() => ShowCameraNotice(watchers));
         _form.ForgetDevicesRequested += () => { _security.ForgetAll(); Record("Trusted devices forgotten"); Refresh(); };
@@ -416,8 +437,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.AskBeforeConnect, _security.TwoFactorOn, _security.Trusted.Count,
             _settings.CheckUpdates, _updateStatus,
             _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode, _settings.SendVideo,
-            _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked,
-            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem));
+            _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked || _appAccess.Locked,
+            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem, _appAccess.IsOn, _settings.SelfRepair));
 
         var live = _sessions.Connections.Select(c => c.Id).ToHashSet();
         foreach (var (id, chat) in _chats)
@@ -457,6 +478,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 Record(value ? "Link lookup turned on" : "Link lookup turned off");
                 break;
             case AgentOption.TelegramAlerts: _announcer.TelegramAlerts = value; break;
+            case AgentOption.SelfRepair: _settings.SelfRepair = value; break;
             case AgentOption.AskBeforeConnect:
                 _settings.AskBeforeConnect = value;
                 Record(value ? "Approval turned on" : "Approval turned off");
@@ -465,11 +487,38 @@ public sealed class TrayApplicationContext : ApplicationContext
         Refresh();
     }
 
+    private void Restart(string why)
+    {
+        Record(why);
+        Program.StartAgain();
+        ExitGracefully();
+    }
+
+    private Watchdog StartWatchdog(int port)
+    {
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        var watchdog = new Watchdog(
+            () => Watchdog.Answers(http, $"http://127.0.0.1:{port}/api/health", mustSucceed: true),
+            () => Watchdog.Answers(http, "https://api.trycloudflare.com", mustSucceed: false),
+            url => Watchdog.Answers(http, url + "/api/health", mustSucceed: true),
+            () => _settings.SelfRepair && _settings.RemoteAccess ? _tunnel.PublicUrl : null,
+            () => _form.BeginInvoke(() =>
+            {
+                Record("The link had stopped working; made a new one");
+                _tunnel.Stop();
+                _tunnel.Start();
+            }),
+            () => _form.BeginInvoke(() => { if (_settings.SelfRepair) Restart("Stopped answering; restarted"); }));
+        watchdog.Start(TimeSpan.FromSeconds(60));
+        return watchdog;
+    }
+
     private ContextMenuStrip BuildMenu()
     {
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open Dhurta Host", null, (_, _) => ShowWindow());
         menu.Items.Add("Copy link", null, (_, _) => _form.CopyLink());
+        menu.Items.Add("Restart Dhurta Host", null, (_, _) => Restart("Restarted at the PC"));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit Dhurta Host", null, (_, _) => ExitGracefully());
         return menu;
@@ -478,6 +527,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void ExitGracefully()
     {
         _exiting = true;
+        _watchdog?.Dispose();
         // An unfinished video file cannot be played
         _recorder.Stop();
         _refresh.Stop();

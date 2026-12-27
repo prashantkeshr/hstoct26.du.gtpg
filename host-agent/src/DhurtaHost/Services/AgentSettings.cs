@@ -65,6 +65,13 @@ public sealed class AgentSettings
         set { _secureControl = value; Save("secure_control", value); }
     }
 
+    /// <summary>Restart on its own after a failure. On unless turned off.</summary>
+    public bool SelfRepair
+    {
+        get => _db.GetConfig("self_repair") != "0";
+        set => Save("self_repair", value);
+    }
+
     public bool AllowInput
     {
         get => _allowInput;

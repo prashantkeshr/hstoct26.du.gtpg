@@ -30,6 +30,10 @@ public sealed class InputService
 
     /// <summary>Tag on every event sent for a connected device.</summary>
     public static readonly IntPtr RemoteTag = 0x44485552;
+    /// <summary>Marks input from a device that gave the Dhurta Host password; its own window accepts it.</summary>
+    public static readonly IntPtr OwnerTag = 0x44485553;
+    /// <summary>Set around one input call, on the calling thread only.</summary>
+    [ThreadStatic] public static bool OwnerInput;
 
     private readonly ScreenCaptureService _capture;
     private readonly ILogger<InputService> _log;
@@ -166,8 +170,9 @@ public sealed class InputService
 
     private void Send(INPUT input)
     {
-        if (input.type == INPUT_MOUSE) input.mi.dwExtraInfo = RemoteTag;
-        else input.ki.dwExtraInfo = RemoteTag;
+        var tag = OwnerInput ? OwnerTag : RemoteTag;
+        if (input.type == INPUT_MOUSE) input.mi.dwExtraInfo = tag;
+        else input.ki.dwExtraInfo = tag;
         // Where Windows would ignore us, the helper does it, if the owner turned that on
         if (_secure is { Enabled: true } && (DhurtaHost.Secure.SecureDesktop.Blocked || _secure.ElevatedInFront()) && _secure.Send(input)) return;
         INPUT[] inputs = [input];

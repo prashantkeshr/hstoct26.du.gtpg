@@ -27,11 +27,20 @@ public partial class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (_, e) => ShowFatalError(e.Exception);
+        Application.ThreadException += (_, e) => Recover(e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
-            if (e.ExceptionObject is Exception ex) ShowFatalError(ex);
+            if (e.ExceptionObject is Exception ex) Recover(ex);
         };
+
+        // A restart starts the new copy first; it waits here for the old one to be gone
+        var after = Array.IndexOf(args, "--after");
+        if (after >= 0 && after + 1 < args.Length && int.TryParse(args[after + 1], out var previous))
+        {
+            try { using var old = System.Diagnostics.Process.GetProcessById(previous); old.WaitForExit(20_000); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { } // already gone
+        }
+        if (after >= 0) args = args.Where((_, i) => i != after && i != after + 1).ToArray();
 
         // Enforce single instance — second launch shows tray hint and exits
         using var mutex = new Mutex(true, "Global\\DhurtaHostSingleInstance", out bool isNewInstance);
@@ -78,6 +87,8 @@ public partial class Program
             host.Services.GetRequiredService<Announcer>().Start();
             if (settings.RemoteAccess) host.Services.GetRequiredService<TunnelService>().Start();
 
+            _running = host.Services.GetRequiredService<AgentSettings>();
+
             using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ShowSignalName);
             Application.Run(new TrayApplicationContext(
                 host.Services, cts, showSignal, startHidden: args.Contains("--tray")));
@@ -91,6 +102,41 @@ public partial class Program
         {
             ShowFatalError(ex);
         }
+    }
+
+    private static AgentSettings? _running; // set once everything is up
+    private static int _startedAgain;
+
+    /// <summary>Starts a fresh copy, which takes over when this one has gone.</summary>
+    public static void StartAgain()
+    {
+        if (Interlocked.Exchange(ref _startedAgain, 1) != 0) return;
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!,
+            $"--tray --after {Environment.ProcessId}") { UseShellExecute = false });
+    }
+
+    // A failure while running restarts the app, at most three times in ten minutes; otherwise it is shown
+    static void Recover(Exception ex)
+    {
+        try
+        {
+            if (_running is { SelfRepair: true })
+            {
+                var path = Path.Combine(DatabaseService.DataDirectory, "restarts.txt");
+                var recent = File.Exists(path)
+                    ? File.ReadAllLines(path).Where(l => DateTime.TryParse(l, null, System.Globalization.DateTimeStyles.RoundtripKind, out var at) && DateTime.UtcNow - at < TimeSpan.FromMinutes(10)).ToList()
+                    : [];
+                if (recent.Count < 3)
+                {
+                    File.WriteAllLines(path, recent.Append(DateTime.UtcNow.ToString("O")));
+                    File.AppendAllText(Path.Combine(DatabaseService.DataDirectory, "startup-error.log"), $"[{DateTime.Now:O}] restarted after:{Environment.NewLine}{ex}{Environment.NewLine}");
+                    StartAgain();
+                    Environment.Exit(1);
+                }
+            }
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+        ShowFatalError(ex);
     }
 
     static void ShowFatalError(Exception ex)
@@ -137,6 +183,7 @@ public partial class Program
         builder.Services.AddSingleton<MicrophoneService>();
         builder.Services.AddSingleton<CameraService>();
         builder.Services.AddSingleton<CameraAccess>();
+        builder.Services.AddSingleton<AppAccess>();
         builder.Services.AddSingleton<Announcer>();
         builder.Services.AddSingleton<ScreenRecorder>();
         builder.Services.AddSingleton<FileTransferService>();
