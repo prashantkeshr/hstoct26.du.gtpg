@@ -65,6 +65,13 @@ public sealed class AgentSettings
         set { _secureControl = value; Save("secure_control", value); }
     }
 
+    /// <summary>How much of the app log is kept, in MB.</summary>
+    public int LogMegabytes
+    {
+        get => int.TryParse(_db.GetConfig("log_mb"), out var mb) ? Math.Clamp(mb, 1, 50) : 5;
+        set => _db.SetConfig("log_mb", value.ToString());
+    }
+
     /// <summary>Restart on its own after a failure. On unless turned off.</summary>
     public bool SelfRepair
     {

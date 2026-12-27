@@ -51,6 +51,8 @@ public class AudioService : IDisposable
         {
             var capture = Open();
             capture.DataAvailable += (_, e) => Convert(capture.WaveFormat, e.Buffer, e.BytesRecorded);
+            // Unplugging headphones or changing the device ends the capture; carry on with the new one
+            capture.RecordingStopped += (_, _) => _ = Task.Run(() => Reopen(capture));
             capture.StartRecording();
             _capture = capture;
             return true;
@@ -59,6 +61,24 @@ public class AudioService : IDisposable
         {
             _log.LogWarning(ex, "Sound capture is not available");
             return false;
+        }
+    }
+
+    private async Task Reopen(WasapiCapture stopped)
+    {
+        lock (_lock)
+        {
+            if (_capture != stopped) return; // stopped on purpose
+            _capture = null;
+        }
+        stopped.Dispose();
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            await Task.Delay(1000);
+            lock (_lock)
+            {
+                if (_listeners is null || _capture is not null || Start()) return;
+            }
         }
     }
 
@@ -103,8 +123,9 @@ public class AudioService : IDisposable
 
     public void Dispose()
     {
-        _capture?.Dispose();
-        _capture = null;
+        WasapiCapture? last;
+        lock (_lock) { last = _capture; _capture = null; _listeners = null; }
+        last?.Dispose();
     }
 }
 

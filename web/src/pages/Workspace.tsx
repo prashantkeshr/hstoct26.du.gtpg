@@ -79,6 +79,8 @@ export default function Workspace() {
   const [cameraMode, setCameraMode] = useState(() => localStorage.getItem('dh_camera_mode') ?? 'balanced')
   // The PC says whether it waits for each picture to arrive before sending more
   const cameraPacedRef = useRef(false)
+  const cameraSeenRef = useRef(0)
+  const [cameraStalled, setCameraStalled] = useState(false)
 
   const [view, setViewState] = useState<View>(viewRef.current)
   const [keyboard, setKeyboard] = useState(false)
@@ -146,6 +148,7 @@ export default function Workspace() {
       return
     }
     if (new DataView(jpeg).getUint32(0, true) === 0x314d4143) { // "CAM1": the camera's picture
+      cameraSeenRef.current = performance.now()
       createImageBitmap(new Blob([jpeg.slice(4)], { type: 'image/jpeg' })).then((picture) => {
         const canvas = cameraCanvasRef.current
         if (canvas) {
@@ -169,6 +172,15 @@ export default function Workspace() {
     }
     drawFrame(jpeg).finally(() => signalingRef.current?.send({ type: 'FrameAck' }))
   }, [drawFrame, showVideo])
+
+  // A camera that freezes would otherwise look like a still room
+  useEffect(() => {
+    setCameraStalled(false)
+    if (!camera.on) return
+    cameraSeenRef.current = performance.now()
+    const timer = window.setInterval(() => setCameraStalled(performance.now() - cameraSeenRef.current > 6000), 1000)
+    return () => window.clearInterval(timer)
+  }, [camera.on, camera.current])
 
   useEffect(() => {
     if (state !== 'streaming') return
@@ -706,7 +718,7 @@ export default function Workspace() {
       {chat.open && state === 'streaming' && <ChatPanel lines={chatLines} typing={typing} onSend={sendChat}
         onTyping={() => send({ type: 'Typing' })} onClear={() => setChatLines([])}
         onClose={() => setChat((c) => ({ ...c, open: false }))} />}
-      {cameraOpen && state === 'streaming' && <CameraPanel state={camera} canvas={cameraCanvasRef} listening={listening}
+      {cameraOpen && state === 'streaming' && <CameraPanel state={cameraStalled ? { ...camera, problem: 'No new camera picture for a while. Turn the camera off and on again.' } : camera} canvas={cameraCanvasRef} listening={listening}
         onStart={startCamera}
         onSwitch={() => send({ type: 'Camera', down: true, x: (camera.current + 1) % camera.cameras.length, quality: cameraMode, paced: true })}
         mode={cameraMode} onMode={changeCameraMode}

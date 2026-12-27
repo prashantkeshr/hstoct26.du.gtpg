@@ -6,7 +6,9 @@ namespace DhurtaHost.Services;
 
 public sealed class DatabaseService : IDisposable
 {
-    private readonly SqliteConnection _conn;
+    // A connection is not safe to share between threads, and the window, the web server and the bot all
+    // use this at once: each call takes its own from the pool
+    private readonly string _source;
 
     // DHURTA_DATA_DIR lets a test run keep away from the real account and history
     public static string DataDirectory => Environment.GetEnvironmentVariable("DHURTA_DATA_DIR") ?? Path.Combine(
@@ -18,12 +20,17 @@ public sealed class DatabaseService : IDisposable
         Directory.CreateDirectory(dataDir);
 
         var dbPath = Path.Combine(dataDir, "dhurta.db");
-        _conn = new SqliteConnection($"Data Source={dbPath}");
-        _conn.Open();
+        _source = new SqliteConnectionStringBuilder { DataSource = dbPath, ForeignKeys = true }.ToString();
 
         // WAL mode for concurrency
         Exec("PRAGMA journal_mode=WAL");
-        Exec("PRAGMA foreign_keys=ON");
+    }
+
+    private SqliteConnection Open()
+    {
+        var conn = new SqliteConnection(_source);
+        conn.Open();
+        return conn;
     }
 
     public void Initialize()
@@ -92,19 +99,18 @@ public sealed class DatabaseService : IDisposable
         Exec("DELETE FROM sessions WHERE is_revoked = 1 OR datetime(expires_at) < datetime('now')");
         Exec("UPDATE sessions SET client_ip = ''");
 
-        // Generate JWT signing secret on first run
-        if (GetConfig("jwt_secret") is null)
-        {
-            var secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-            SetConfig("jwt_secret", secret);
-        }
+        // The sign-in signing secret is made on first run, or again if another account saved it
+        SetSecret("jwt_secret", GetSecret("jwt_secret") ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)));
+        // Encrypts what an older version left readable
+        if (GetConfig("totp_secret") is { Length: > 0 } old && !old.StartsWith(SealedMark)) SetSecret("totp_secret", old);
     }
 
     // ── Devices ──────────────────────────────────────────────────────────
 
     public Device? GetDevice(string id)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM devices WHERE id = @id";
         cmd.Parameters.AddWithValue("@id", id);
         using var r = cmd.ExecuteReader();
@@ -113,7 +119,8 @@ public sealed class DatabaseService : IDisposable
 
     public Device? GetFirstDevice()
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM devices ORDER BY created_at LIMIT 1";
         using var r = cmd.ExecuteReader();
         return r.Read() ? ReadDevice(r) : null;
@@ -121,7 +128,8 @@ public sealed class DatabaseService : IDisposable
 
     public void UpsertDevice(Device d)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             INSERT INTO devices(id,name,os_version,agent_version,created_at,last_seen_at,unattended_access)
             VALUES(@id,@name,@os,@ver,@ca,@ls,@ua)
@@ -144,7 +152,8 @@ public sealed class DatabaseService : IDisposable
 
     public User? GetUserByUsername(string username)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM users WHERE username = @u";
         cmd.Parameters.AddWithValue("@u", username);
         using var r = cmd.ExecuteReader();
@@ -153,7 +162,8 @@ public sealed class DatabaseService : IDisposable
 
     public User? GetUser(string id)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM users WHERE id = @id";
         cmd.Parameters.AddWithValue("@id", id);
         using var r = cmd.ExecuteReader();
@@ -162,7 +172,8 @@ public sealed class DatabaseService : IDisposable
 
     public void InsertUser(User u)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             INSERT INTO users(id,username,password_hash,created_at,is_owner)
             VALUES(@id,@u,@ph,@ca,@io)
@@ -177,7 +188,8 @@ public sealed class DatabaseService : IDisposable
 
     public User? GetOwner()
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM users WHERE is_owner = 1 ORDER BY created_at LIMIT 1";
         using var r = cmd.ExecuteReader();
         return r.Read() ? ReadUser(r) : null;
@@ -185,7 +197,8 @@ public sealed class DatabaseService : IDisposable
 
     public bool HasOwner()
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT COUNT(*) FROM users WHERE is_owner = 1";
         return (long)(cmd.ExecuteScalar() ?? 0L) > 0;
     }
@@ -194,7 +207,8 @@ public sealed class DatabaseService : IDisposable
 
     public void InsertSession(Session s)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             INSERT INTO sessions(id,user_id,device_id,refresh_token_hash,created_at,expires_at,is_revoked,client_ip,key_id,approval,method)
             VALUES(@id,@uid,@did,@rth,@ca,@ea,0,@ip,@kid,@ap,@me)
@@ -214,24 +228,28 @@ public sealed class DatabaseService : IDisposable
 
     public Session? GetSessionById(string id)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM sessions WHERE id = @id AND is_revoked = 0";
         cmd.Parameters.AddWithValue("@id", id);
         using var r = cmd.ExecuteReader();
         return r.Read() ? ReadSession(r) : null;
     }
 
-    public void RevokeSession(string id)
+    /// <returns>True when this call is the one that ended it.</returns>
+    public bool RevokeSession(string id)
     {
-        using var cmd = _conn.CreateCommand();
-        cmd.CommandText = "UPDATE sessions SET is_revoked = 1 WHERE id = @id";
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "UPDATE sessions SET is_revoked = 1 WHERE id = @id AND is_revoked = 0";
         cmd.Parameters.AddWithValue("@id", id);
-        cmd.ExecuteNonQuery();
+        return cmd.ExecuteNonQuery() == 1;
     }
 
     public void RevokeAllUserSessions(string userId)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "UPDATE sessions SET is_revoked = 1 WHERE user_id = @uid";
         cmd.Parameters.AddWithValue("@uid", userId);
         cmd.ExecuteNonQuery();
@@ -239,7 +257,8 @@ public sealed class DatabaseService : IDisposable
 
     public void SetApproval(string sessionId, int approval)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "UPDATE sessions SET approval = @ap WHERE id = @id";
         cmd.Parameters.AddWithValue("@ap", approval);
         cmd.Parameters.AddWithValue("@id", sessionId);
@@ -249,7 +268,8 @@ public sealed class DatabaseService : IDisposable
     /// <summary>Ends every session made with a key and returns their ids.</summary>
     public List<string> RevokeKeySessions(string keyId)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "UPDATE sessions SET is_revoked = 1 WHERE key_id = @kid RETURNING id";
         cmd.Parameters.AddWithValue("@kid", keyId);
         using var r = cmd.ExecuteReader();
@@ -260,7 +280,8 @@ public sealed class DatabaseService : IDisposable
 
     public void SetPassword(string userId, string hash)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "UPDATE users SET password_hash = @ph WHERE id = @id";
         cmd.Parameters.AddWithValue("@ph", hash);
         cmd.Parameters.AddWithValue("@id", userId);
@@ -269,7 +290,8 @@ public sealed class DatabaseService : IDisposable
 
     private void AddColumn(string table, string definition)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{definition.Split(' ')[0]}'";
         if ((long)cmd.ExecuteScalar()! == 0) Exec($"ALTER TABLE {table} ADD COLUMN {definition}");
     }
@@ -278,7 +300,8 @@ public sealed class DatabaseService : IDisposable
 
     public void InsertAccessKey(AccessKey k)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             INSERT INTO access_keys(id,device_id,key_hash,label,created_at,expires_at,is_revoked)
             VALUES(@id,@did,@kh,@lbl,@ca,@ea,0)
@@ -294,7 +317,8 @@ public sealed class DatabaseService : IDisposable
 
     public List<AccessKey> GetActiveAccessKeys(string deviceId)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM access_keys WHERE device_id = @did AND is_revoked = 0";
         cmd.Parameters.AddWithValue("@did", deviceId);
         using var r = cmd.ExecuteReader();
@@ -305,14 +329,16 @@ public sealed class DatabaseService : IDisposable
 
     public void RevokeAllAccessKeys()
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "UPDATE access_keys SET is_revoked = 1";
         cmd.ExecuteNonQuery();
     }
 
     public void RevokeAccessKey(string id)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "UPDATE access_keys SET is_revoked = 1 WHERE id = @id";
         cmd.Parameters.AddWithValue("@id", id);
         cmd.ExecuteNonQuery();
@@ -320,7 +346,8 @@ public sealed class DatabaseService : IDisposable
 
     public void TouchAccessKey(string id)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "UPDATE access_keys SET last_used_at = @now WHERE id = @id";
         cmd.Parameters.AddWithValue("@now", DateTime.UtcNow.ToString("O"));
         cmd.Parameters.AddWithValue("@id", id);
@@ -331,15 +358,32 @@ public sealed class DatabaseService : IDisposable
 
     public string? GetConfig(string key)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT value FROM config WHERE key = @k";
         cmd.Parameters.AddWithValue("@k", key);
         return cmd.ExecuteScalar() as string;
     }
 
+    // Secrets are readable only by this Windows account, so a copy of the data folder does not give them away
+    private const string SealedMark = "dpapi:";
+
+    public void SetSecret(string key, string value) => SetConfig(key, value.Length == 0 ? "" : SealedMark + Convert.ToBase64String(
+        ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser)));
+
+    /// <summary>Null when there is none, or it was saved by another Windows account.</summary>
+    public string? GetSecret(string key)
+    {
+        if (GetConfig(key) is not { Length: > 0 } stored) return null;
+        if (!stored.StartsWith(SealedMark)) return stored; // saved by an older version
+        try { return System.Text.Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(stored[SealedMark.Length..]), null, DataProtectionScope.CurrentUser)); }
+        catch (Exception ex) when (ex is CryptographicException or FormatException) { return null; }
+    }
+
     public void SetConfig(string key, string value)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = "INSERT INTO config(key,value) VALUES(@k,@v) ON CONFLICT(key) DO UPDATE SET value=excluded.value";
         cmd.Parameters.AddWithValue("@k", key);
         cmd.Parameters.AddWithValue("@v", value);
@@ -385,10 +429,11 @@ public sealed class DatabaseService : IDisposable
 
     private void Exec(string sql)
     {
-        using var cmd = _conn.CreateCommand();
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
         cmd.ExecuteNonQuery();
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose() => SqliteConnection.ClearAllPools();
 }

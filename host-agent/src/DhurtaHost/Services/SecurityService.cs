@@ -30,7 +30,7 @@ public sealed class SecurityService
         {
             if (Match(secret, code) is not { } step) return null;
             var backups = Enumerable.Range(0, 8).Select(_ => Convert.ToHexString(RandomNumberGenerator.GetBytes(5))).ToList();
-            _db.SetConfig("totp_secret", secret);
+            _db.SetSecret("totp_secret", secret);
             _db.SetConfig("totp_last", step.ToString());
             _db.SetConfig("totp_backup", JsonSerializer.Serialize(backups.Select(Hash)));
             return backups;
@@ -48,8 +48,8 @@ public sealed class SecurityService
         lock (_gate)
         {
             code = code.Replace(" ", "").Replace("-", "");
-            var secret = _db.GetConfig("totp_secret")!;
-            if (Match(secret, code) is { } step)
+            // Unreadable (copied from another account): only the backup codes work
+            if (_db.GetSecret("totp_secret") is { } secret && Match(secret, code) is { } step)
             {
                 if (long.TryParse(_db.GetConfig("totp_last"), out var last) && step <= last) return false;
                 _db.SetConfig("totp_last", step.ToString());

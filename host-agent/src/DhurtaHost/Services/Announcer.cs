@@ -14,6 +14,8 @@ namespace DhurtaHost.Services;
 public sealed partial class Announcer : IDisposable
 {
     private const int MostWaiting = 40;
+    // Telegram rejects "reply_markup": null
+    private static readonly JsonSerializerOptions WithoutNulls = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
     private static readonly TimeSpan Repost = TimeSpan.FromHours(4); // ntfy.sh keeps a note for 12
 
     private readonly DatabaseService _db;
@@ -26,7 +28,9 @@ public sealed partial class Announcer : IDisposable
     private readonly SemaphoreSlim _busy = new(1);
     private System.Threading.Timer? _timer;
     private string _posted = "", _told = "";
-    private DateTime _postedAt;
+    private DateTime _postedAt, _noteAfter, _sendAfter;
+    // How long to leave a service alone after it refused something. A test sets it to nothing
+    public TimeSpan Backoff { get; set; } = TimeSpan.FromMinutes(1);
 
     // A test points these at itself
     public string NtfyBase { get; set; } = "https://ntfy.sh";
@@ -34,7 +38,16 @@ public sealed partial class Announcer : IDisposable
     public Func<string?> Address { get; set; }
 
     /// <summary>What went wrong the last time something was sent, or empty.</summary>
-    public string Problem { get; private set; } = "";
+    public string Problem
+    {
+        get => _problem;
+        private set
+        {
+            if (value != _problem && value.Length > 0) AppLog.Write("WARN", "Messages", value);
+            _problem = value;
+        }
+    }
+    private string _problem = "";
 
     public Announcer(DatabaseService db, EncryptionKey key, AccessLog log, TunnelService tunnel)
     {
@@ -75,6 +88,7 @@ public sealed partial class Announcer : IDisposable
         _db.SetConfig("telegram_token", Protect(token));
         _db.SetConfig("telegram_chat", chat);
         _db.SetConfig("telegram_offset", ""); // message numbers belong to one bot
+        _db.SetConfig("telegram_menu", "");
         CloseUnlock();
         _told = "";
     }
@@ -84,6 +98,7 @@ public sealed partial class Announcer : IDisposable
         _db.SetConfig("telegram_token", "");
         _db.SetConfig("telegram_chat", "");
         CommandsOff();
+        _db.SetConfig("telegram_menu", ""); // without the token it cannot be taken down
         _lines.Clear();
         Problem = "";
     }
@@ -153,19 +168,41 @@ public sealed partial class Announcer : IDisposable
         try
         {
             var url = Address();
-            if (url is not null && FindLink)
-            {
-                var key = _key.Text;
-                var now = url + "|" + key;
-                if (now != _posted || DateTime.UtcNow - _postedAt > Repost)
-                {
-                    using var response = await _http.PostAsync($"{NtfyBase}/{Topic(key)}", new StringContent(Seal(key, url)));
-                    if (response.IsSuccessStatusCode) { _posted = now; _postedAt = DateTime.UtcNow; Problem = ""; }
-                    else Problem = $"ntfy.sh refused the note ({(int)response.StatusCode}).";
-                }
-            }
+            // Separately: one service being unreachable must not hold up the other
+            await Try(() => PostNote(url));
+            await Try(() => Telegram(url));
+        }
+        finally { _busy.Release(); }
+    }
 
-            if (!TelegramOn) return;
+    private async Task Try(Func<Task> work)
+    {
+        try { await work(); }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            Problem = "Could not send; will try again when the network allows.";
+        }
+        // Said on the PC instead of being lost without a trace
+        catch (Exception ex) { Problem = $"Messages hit a problem: {ex.Message}"; }
+    }
+
+    private async Task PostNote(string? url)
+    {
+        if (url is null || !FindLink || DateTime.UtcNow < _noteAfter) return;
+        var key = _key.Text;
+        var now = url + "|" + key;
+        if (now == _posted && DateTime.UtcNow - _postedAt <= Repost) return;
+        _noteAfter = DateTime.UtcNow.Add(Backoff); // lifted again if it works
+        using var response = await _http.PostAsync($"{NtfyBase}/{Topic(key)}", new StringContent(Seal(key, url)));
+        if (response.IsSuccessStatusCode) { _posted = now; _postedAt = DateTime.UtcNow; _noteAfter = default; Problem = ""; AppLog.Write("INFO", "Messages", "Posted the new address to ntfy.sh"); }
+        else Problem = $"ntfy.sh refused the note ({(int)response.StatusCode}).";
+    }
+
+    private async Task Telegram(string? url)
+    {
+        if (!TelegramOn) return;
+        if (DateTime.UtcNow >= _sendAfter)
+        {
             if (url is not null && url != _told
                 && await Send($"Dhurta Host on {Environment.MachineName} is online.\n{url}\n\nOpen it on a paired device and sign in.")) _told = url;
 
@@ -175,22 +212,20 @@ public sealed partial class Announcer : IDisposable
                 if (await Send($"{Environment.MachineName}:\n{string.Join("\n", batch)}"))
                     foreach (var _ in batch) _lines.TryDequeue(out var _);
             }
-
-            if (TelegramCommands && !Paused) await Listen(url);
+            await ShowMenu();
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-        {
-            Problem = "Could not send; will try again when the network allows.";
-        }
-        finally { _busy.Release(); }
+        if (TelegramCommands && !Paused) await Listen(url);
     }
 
-    private async Task<bool> Send(string text)
+    private async Task<bool> Send(string text, object? markup = null)
     {
         if (Secret("telegram_token") is not { } token) return false;
         using var response = await _http.PostAsJsonAsync($"{TelegramBase}/bot{token}/sendMessage",
-            new { chat_id = TelegramChat, text, disable_web_page_preview = true });
+            new { chat_id = TelegramChat, text, disable_web_page_preview = true, reply_markup = markup ?? (TelegramCommands ? Buttons : null) },
+            WithoutNulls);
         Problem = response.IsSuccessStatusCode ? "" : $"Telegram refused the message ({(int)response.StatusCode}). Check the token and chat number.";
+        if (!response.IsSuccessStatusCode) _sendAfter = DateTime.UtcNow.Add(Backoff);
+        if (response.IsSuccessStatusCode) AppLog.Write("INFO", "Messages", "Sent a Telegram message");
         return response.IsSuccessStatusCode;
     }
 

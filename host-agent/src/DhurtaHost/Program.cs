@@ -73,6 +73,8 @@ public partial class Program
             host.Services.GetRequiredService<DeviceService>().Initialize();
             var settings = host.Services.GetRequiredService<AgentSettings>();
             settings.Load();
+            AppLog.SetLimit(settings.LogMegabytes * 1024L * 1024);
+            AppLog.Write("INFO", "App", $"Dhurta Host {typeof(Program).Assembly.GetName().Version?.ToString(3)} starting on {Environment.OSVersion.VersionString}");
 
             var capture = host.Services.GetRequiredService<ScreenCaptureService>();
             var (fps, jpegQuality, maxWidth) = settings.CaptureProfile;
@@ -97,6 +99,7 @@ public partial class Program
             host.Services.GetRequiredService<ScreenCaptureService>().Stop();
             host.Services.GetRequiredService<TunnelService>().Stop();
             host.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            AppLog.Write("INFO", "App", "Dhurta Host stopped");
         }
         catch (Exception ex)
         {
@@ -118,6 +121,7 @@ public partial class Program
     // A failure while running restarts the app, at most three times in ten minutes; otherwise it is shown
     static void Recover(Exception ex)
     {
+        AppLog.Write("ERR", "App", ex.ToString());
         try
         {
             if (_running is { SelfRepair: true })
@@ -135,12 +139,14 @@ public partial class Program
                 }
             }
         }
-        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+        // Whatever goes wrong while repairing, the first error must still be shown
+        catch (Exception problem) { AppLog.Write("ERR", "App", "Could not restart: " + problem.Message); }
         ShowFatalError(ex);
     }
 
     static void ShowFatalError(Exception ex)
     {
+        AppLog.Write("ERR", "App", ex.ToString());
         var logDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "DhurtaHost");
@@ -153,10 +159,14 @@ public partial class Program
         }
         catch { }
 
+        // One at a time: a fault on a timer would otherwise stack a new box every second
+        if (Application.OpenForms.Cast<Form>().Any(f => f.Name == "error")) return;
+        using var shown = new Form { Name = "error", ShowInTaskbar = false, Opacity = 0, FormBorderStyle = FormBorderStyle.None, Size = new System.Drawing.Size(1, 1) };
+        shown.Show();
         MessageBox.Show(
-            $"Dhurta Host failed to start:{Environment.NewLine}{Environment.NewLine}{ex.Message}" +
+            $"Dhurta Host {(_running is null ? "failed to start" : "hit a problem")}:{Environment.NewLine}{Environment.NewLine}{ex.Message}" +
             $"{Environment.NewLine}{Environment.NewLine}Full error log:{Environment.NewLine}{logPath}",
-            "Dhurta Host — Startup Error",
+            "Dhurta Host — Error",
             MessageBoxButtons.OK,
             MessageBoxIcon.Error);
     }
@@ -194,6 +204,7 @@ public partial class Program
         builder.Services.AddLogging(l =>
         {
             l.AddConsole();
+            l.AddProvider(new AppLogProvider());
             l.SetMinimumLevel(LogLevel.Information);
         });
 

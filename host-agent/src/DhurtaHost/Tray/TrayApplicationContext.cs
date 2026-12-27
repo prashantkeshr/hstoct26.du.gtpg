@@ -25,6 +25,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly Announcer _announcer;
     private readonly AppAccess _appAccess;
     private Watchdog? _watchdog;
+    private LogWindow? _logWindow;
     private readonly RateLimiterService _limiter;
     private CameraNotice? _cameraNotice;
     private Release? _newer;
@@ -124,7 +125,19 @@ public sealed class TrayApplicationContext : ApplicationContext
             Directory.CreateDirectory(_files.ReceiveFolder);
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_files.ReceiveFolder) { UseShellExecute = true });
         };
-        _form.ClearHistoryRequested += () => { _accessLog.Clear(); Refresh(); };
+        // The app log names devices too, so it goes with the history
+        _form.ClearHistoryRequested += () => { _accessLog.Clear(); AppLog.Clear(); Refresh(); };
+        _form.LogRequested += () =>
+        {
+            if (_logWindow is null || _logWindow.IsDisposed)
+                _logWindow = new LogWindow(_settings.LogMegabytes, mb =>
+                {
+                    _settings.LogMegabytes = mb;
+                    AppLog.SetLimit(mb * 1024L * 1024);
+                });
+            _logWindow.Show();
+            _logWindow.Activate();
+        };
         _form.SignOutAllRequested += () =>
         {
             var owner = _db.GetOwner();

@@ -136,6 +136,7 @@ public sealed class TunnelService : IDisposable
         {
             if (!_running || PublicUrl is not null) return;
             _failures = 0;
+            _log.LogInformation("The network changed; trying the link now");
             var down = true;
             try { down = _cloudflared is null || _cloudflared.HasExited; }
             catch (InvalidOperationException) { } // it never started
@@ -154,7 +155,9 @@ public sealed class TunnelService : IDisposable
         // Ignore late output from a tunnel that has been stopped or replaced
         if (e.Data is null || !_running || sender != _cloudflared) return;
         if (e.Data.Contains("//api.trycloudflare.com")) return;
-        _log.LogDebug("[cloudflared] {Line}", e.Data);
+        // Its own complaints are what explain a link that will not come up
+        if (e.Data.Contains(" ERR ") || e.Data.Contains(" WRN ")) _log.LogWarning("cloudflared: {Line}", e.Data);
+        else _log.LogDebug("[cloudflared] {Line}", e.Data);
 
         if (_ownAddress is not null)
         {

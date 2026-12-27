@@ -40,6 +40,7 @@ public sealed class Watchdog : IDisposable
         {
             if (!await _local())
             {
+                AppLog.Write("WARN", "Watchdog", "The app did not answer its own check");
                 if (++_localMisses >= Misses) { _localMisses = 0; _restartApp(); }
                 return;
             }
@@ -51,6 +52,7 @@ public sealed class Watchdog : IDisposable
             // A link that never worked may only be slow to appear in this PC's name lookup;
             // and with the internet down, a new link would be no better
             if (url != _proven || !await _internet()) { _linkMisses = 0; return; }
+            AppLog.Write("WARN", "Watchdog", "The internet link did not answer");
             if (++_linkMisses >= Misses) { _linkMisses = 0; _restartTunnel(); }
         }
         finally { _busy.Release(); }

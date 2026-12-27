@@ -25,19 +25,8 @@ public static class DeviceEndpoints
                 screenWidth = capture.ScreenWidth > 0 ? capture.ScreenWidth : 1920,
                 screenHeight = capture.ScreenHeight > 0 ? capture.ScreenHeight : 1080,
                 lastSeenAt = d.LastSeenAt,
-                unattendedAccess = d.UnattendedAccessEnabled,
                 status = "online",
             });
-        });
-
-        group.MapPatch("/unattended", (UnattendedRequest req, DeviceService device,
-            DatabaseService db, AuthService auth, HttpContext ctx) =>
-        {
-            var principal = ValidateRequest(ctx, auth, db);
-            if (principal is null) return Results.Unauthorized();
-
-            device.SetUnattendedAccess(req.Enabled);
-            return Results.Ok(new { unattendedAccess = req.Enabled });
         });
 
         group.MapGet("/info", (HttpContext ctx) =>
@@ -66,5 +55,3 @@ public static class DeviceEndpoints
         return session is null || session.ExpiresAt < DateTime.UtcNow ? null : principal;
     }
 }
-
-public record UnattendedRequest(bool Enabled);

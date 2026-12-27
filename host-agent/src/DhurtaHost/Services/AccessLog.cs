@@ -89,6 +89,8 @@ public sealed class AccessLog : IDisposable
     public void Add(string evt, ClientInfo client)
     {
         Added?.Invoke(evt, client);
+        // With history off, the app log notes that something happened but not who
+        AppLog.Write("INFO", "Event", _settings.RecordHistory ? $"{evt} ({client.Device})" : evt);
         if (!_settings.RecordHistory) return;
         Run("INSERT INTO access_log(at,event,device,ip,details) VALUES(@p0,@p1,@p2,@p3,@p4)",
             DateTime.UtcNow.ToString("O"), evt, client.Device, client.Ip, client.Details);

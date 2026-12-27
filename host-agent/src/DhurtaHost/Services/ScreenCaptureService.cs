@@ -56,6 +56,21 @@ public sealed class ScreenCaptureService : IDisposable
     {
         _log = log;
         _secure = secure;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
+    }
+
+    /// <summary>The size of what is shown changed, so viewers must be told.</summary>
+    public event Action? AreaChanged;
+
+    private void OnDisplaysChanged(object? sender, EventArgs e) => RefreshArea();
+
+    /// <summary>After a monitor is added or removed, or the resolution changes.</summary>
+    public void RefreshArea()
+    {
+        var before = Area;
+        if (before.IsEmpty) return;
+        SelectScreen(SelectedScreen);
+        if (Area != before) AreaChanged?.Invoke();
     }
 
     // The lock screen and admin prompts cannot be copied by a normal program
@@ -65,12 +80,19 @@ public sealed class ScreenCaptureService : IDisposable
         if (blocked && _secure?.Capture(area) is { } seen) return seen;
 
         var bmp = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb);
+        try { Paint(bmp, area, blocked); }
+        catch { bmp.Dispose(); throw; } // each one is many megabytes
+        return bmp;
+    }
+
+    private void Paint(Bitmap bmp, Rectangle area, bool blocked)
+    {
         using var g = Graphics.FromImage(bmp);
         if (!blocked)
         {
             g.CopyFromScreen(area.Left, area.Top, 0, 0, area.Size, CopyPixelOperation.SourceCopy);
             DrawPointer(g, Math.Max(1.0, area.Width / (double)_maxWidth), area.Location);
-            return bmp;
+            return;
         }
         // Say why there is nothing to see, instead of leaving an old picture
         g.Clear(Color.FromArgb(15, 15, 18));
@@ -78,7 +100,6 @@ public sealed class ScreenCaptureService : IDisposable
         using var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         g.DrawString("The PC is locked or showing an admin prompt.\nTo control it from here, turn on lock screen control\nin Dhurta Host → Security.",
             font, Brushes.White, new RectangleF(0, 0, area.Width, area.Height), centre);
-        return bmp;
     }
 
     public void Configure(int fps = 15, int jpegQuality = 70, int maxWidth = 1600)
@@ -231,6 +252,7 @@ public sealed class ScreenCaptureService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
         Stop();
         _encoderParams?.Dispose();
     }

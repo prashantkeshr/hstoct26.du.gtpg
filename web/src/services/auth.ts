@@ -154,7 +154,8 @@ export async function refreshTokens(): Promise<boolean> {
       body: JSON.stringify({ accessToken, refreshToken }),
       signal: AbortSignal.timeout(10_000),
     })
-    if (!res.ok) { clearTokens(); return false }
+    // Only a real refusal ends the sign-in; a busy or restarting PC does not
+    if (!res.ok) { if (res.status === 401) clearTokens(); return false }
     const tokens: AuthTokens = await res.json()
     storeTokens(tokens)
     return true

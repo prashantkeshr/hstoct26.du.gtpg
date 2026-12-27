@@ -11,8 +11,6 @@ export default function Settings() {
   const [keyLabel, setKeyLabel] = useState('')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
-  const [unattended, setUnattended] = useState(false)
-  const [unattendedLoading, setUnattendedLoading] = useState(false)
 
   const ep = getEndpoint()
 
@@ -22,11 +20,6 @@ export default function Settings() {
       .then((r) => r.json())
       .then((data) => { if (Array.isArray(data)) setKeys(data); else setError(data.error ?? ''); setKeysLoading(false) })
       .catch(() => setKeysLoading(false))
-
-    authFetch(`${ep}/api/device`)
-      .then((r) => r.json())
-      .then((d) => setUnattended(d.unattendedAccess ?? false))
-      .catch(() => {})
   }, [ep])
 
   const generateKey = async () => {
@@ -65,27 +58,6 @@ export default function Settings() {
     }
   }
 
-  const toggleUnattended = async () => {
-    if (!ep) return
-    setUnattendedLoading(true)
-    try {
-      const res = await authFetch(`${ep}/api/device/unattended`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: !unattended }),
-      })
-      if (res.ok) {
-        setUnattended(!unattended)
-        setSuccess('Saved.')
-        setTimeout(() => setSuccess(''), 2000)
-      }
-    } catch {
-      setError('Failed to update setting.')
-    } finally {
-      setUnattendedLoading(false)
-    }
-  }
-
   return (
     <Layout title="Settings">
       <div className="space-y-6">
@@ -100,33 +72,7 @@ export default function Settings() {
           </div>
         )}
 
-        {/* Unattended access */}
-        <div className="card">
-          <h2 className="text-sm font-semibold text-white mb-1">Unattended access</h2>
-          <p className="text-sm text-zinc-400 mb-4">
-            Allow connections without anyone at the host machine.
-          </p>
-          <div className="flex items-center gap-3">
-            <button
-              role="switch"
-              aria-checked={unattended}
-              onClick={toggleUnattended}
-              disabled={unattendedLoading}
-              className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-pink-500 focus:ring-offset-2 focus:ring-offset-surface-0 ${
-                unattended ? 'bg-pink-600' : 'bg-surface-3'
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow transition duration-200 ease-in-out ${
-                  unattended ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </button>
-            <span className="text-sm text-zinc-300">{unattended ? 'Enabled' : 'Disabled'}</span>
-          </div>
-        </div>
-
-        {/* Access keys */}
+                {/* Access keys */}
         <div className="card">
           <h2 className="text-sm font-semibold text-white mb-1">Access keys</h2>
           <p className="text-sm text-zinc-400 mb-4">

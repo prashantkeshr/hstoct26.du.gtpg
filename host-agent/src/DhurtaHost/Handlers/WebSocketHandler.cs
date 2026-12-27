@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -93,6 +94,7 @@ public sealed class WebSocketHandler
         CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess, Announcer announcer, AppAccess appAccess,
         FileTransferService files, SecurityService security, EncryptionKey key, ILogger<WebSocketHandler> log)
     {
+        capture.AreaChanged += TellScreenSize;
         _key = key;
         _security = security;
         _auth = auth;
@@ -129,6 +131,20 @@ public sealed class WebSocketHandler
         if (!_connected.TryGetValue(connectionId, out var c)) return;
         _db.RevokeSession(c.SessionId);
         c.Socket.Abort();
+    }
+
+    /// <summary>A live connection follows its sign-in when that is renewed, so it can still be ended.</summary>
+    public void SessionRenewed(string before, string after)
+    {
+        foreach (var (id, c) in _connected)
+            if (c.SessionId == before) _connected.TryUpdate(id, (c.Socket, after, c.Info), c);
+    }
+
+    private void TellScreenSize()
+    {
+        var shown = ServerMessage.ScreenInfo(_capture.ScreenWidth, _capture.ScreenHeight,
+            ScreenCaptureService.ScreenCount, _capture.SelectedScreen);
+        foreach (var viewer in _outboxes.Values) viewer.Signal(shown);
     }
 
     public void DisconnectSessions(ICollection<string> sessionIds)
@@ -364,6 +380,7 @@ public sealed class WebSocketHandler
         {
             if (onPicture is not null) _capture.RawFrame -= onPicture;
             encoder?.Dispose();
+            ReleaseHeld(ws);
             _outboxes.TryRemove(connectionId, out _);
             _owners.TryRemove(ws, out _);
             _videos.TryRemove(ws, out _);
@@ -599,16 +616,14 @@ public sealed class WebSocketHandler
                     else if (clientMsg.Type == ClientMessageType.Typing) TypingReceived?.Invoke(who);
                     else if (clientMsg.Text?.Trim() is { Length: > 0 and <= 2000 } words) ChatReceived?.Invoke(who, words);
                 }
-                else if (clientMsg.Type == ClientMessageType.Mode) ApplyMode(ws, clientMsg.Text);
+                else if (clientMsg.Type == ClientMessageType.Mode) { if (!viewOnly) ApplyMode(ws, clientMsg.Text); }
                 else if (clientMsg.Type == ClientMessageType.Camera) await HandleCameraAsync(ws, clientMsg, viewOnly, ct);
                 else if (clientMsg.Type == ClientMessageType.App) await HandleAppAsync(ws, clientMsg, viewOnly, ct);
                 else if (clientMsg.Type == ClientMessageType.SelectScreen)
                 {
                     if (viewOnly) continue;
                     _capture.SelectScreen((int)clientMsg.X);
-                    var shown = ServerMessage.ScreenInfo(_capture.ScreenWidth, _capture.ScreenHeight,
-                        ScreenCaptureService.ScreenCount, _capture.SelectedScreen);
-                    foreach (var other in _outboxes.Values) other.Signal(shown);
+                    TellScreenSize();
                 }
                 else await RouteMessageAsync(ws, clientMsg, viewOnly, ct);
             }
@@ -652,6 +667,7 @@ public sealed class WebSocketHandler
                 break;
 
             case ClientMessageType.MouseButton:
+                Hold(ws, "mouse:" + (msg.Button ?? "left"), msg.Down);
                 As(ws, () => _input.MouseButton(msg.Button ?? "left", msg.Down));
                 break;
 
@@ -660,10 +676,12 @@ public sealed class WebSocketHandler
                 break;
 
             case ClientMessageType.KeyDown:
+                Hold(ws, "key:" + (msg.Code ?? msg.Key), true);
                 As(ws, () => _input.KeyEvent(msg.Key, msg.Code, down: true));
                 break;
 
             case ClientMessageType.KeyUp:
+                Hold(ws, "key:" + (msg.Code ?? msg.Key), false);
                 As(ws, () => _input.KeyEvent(msg.Key, msg.Code, down: false));
                 break;
 
@@ -709,6 +727,31 @@ public sealed class WebSocketHandler
     }
 
     // ── Dhurta Host itself ───────────────────────────────────────────────────────
+
+    // What each connection is holding down, so a dropped connection does not leave Ctrl or a button stuck
+    private readonly ConcurrentDictionary<WebSocket, HashSet<string>> _held = new();
+
+    private void Hold(WebSocket ws, string what, bool down)
+    {
+        var held = _held.GetOrAdd(ws, _ => []);
+        lock (held)
+        {
+            if (down) held.Add(what);
+            else held.Remove(what);
+        }
+    }
+
+    private void ReleaseHeld(WebSocket ws)
+    {
+        if (!_held.TryRemove(ws, out var held)) return;
+        lock (held)
+            foreach (var what in held)
+            {
+                var name = what[(what.IndexOf(':') + 1)..];
+                if (what.StartsWith("mouse:")) _input.MouseButton(name, down: false);
+                else _input.KeyEvent(name, name, down: false);
+            }
+    }
 
     private void As(WebSocket ws, Action input)
     {

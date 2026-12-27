@@ -8,14 +8,28 @@ namespace DhurtaHost.Services;
 /// </summary>
 public sealed partial class Announcer
 {
-    private const int MostWrongCodes = 5;
+    private const int MostWrongCodes = 5, TooManyWrongCodes = 10;
     private static readonly TimeSpan Pause = TimeSpan.FromMinutes(15);
     private const string Help = "/status: is it running, and the link\n/devices: who is connected\n/history: recent activity\n"
         + "/disconnect: end every connection\n/lock: lock Windows\n/off and /on: remote access\n/restart: restart Dhurta Host\n/end: close this unlock";
 
+    // Shown in the bot's menu, and as buttons under the message box
+    private static readonly (string Command, string About)[] Menu =
+    [
+        ("status", "Is it running, and the link"), ("devices", "Who is connected"), ("history", "Recent activity"),
+        ("disconnect", "End every connection"), ("lock", "Lock Windows"), ("end", "Ask for a code again"),
+        ("off", "Turn remote access off"), ("on", "Turn remote access on"), ("restart", "Restart Dhurta Host"),
+    ];
+    private static readonly object Buttons = new
+    {
+        keyboard = Menu.Chunk(3).Select(row => row.Select(c => new { text = "/" + c.Command })),
+        resize_keyboard = true,
+        is_persistent = true,
+    };
+
     private DateTime _unlockedUntil, _pausedUntil;
-    private int _wrongCodes;
     private string _waiting = ""; // the command that asked for a code
+    private DateTime _waitingUntil;
 
     public DateTime Clock { get; set; } // a test moves time on; zero means now
     private DateTime UtcNow => Clock == default ? DateTime.UtcNow : Clock;
@@ -37,7 +51,7 @@ public sealed partial class Announcer
         _db.SetConfig("telegram_code_last", step.ToString());
         _db.SetConfig("telegram_minutes", minutes.ToString());
         CloseUnlock();
-        _wrongCodes = 0;
+        _db.SetConfig("telegram_wrong", "0");
         _pausedUntil = default;
         return true;
     }
@@ -49,6 +63,23 @@ public sealed partial class Announcer
     }
 
     private void CloseUnlock() => (_unlockedUntil, _waiting) = (default, "");
+
+    // Puts the menu and buttons into the owner's chat, and takes them away when commands are turned off
+    private async Task ShowMenu()
+    {
+        var want = TelegramCommands ? TelegramChat : "";
+        var shown = _db.GetConfig("telegram_menu") ?? "";
+        if (want == shown || Secret("telegram_token") is not { } token) return;
+        var scope = new { type = "chat", chat_id = want.Length > 0 ? want : shown };
+        using var response = want.Length > 0
+            ? await _http.PostAsJsonAsync($"{TelegramBase}/bot{token}/setMyCommands",
+                new { scope, commands = Menu.Select(c => new { command = c.Command, description = c.About }) })
+            : await _http.PostAsJsonAsync($"{TelegramBase}/bot{token}/deleteMyCommands", new { scope });
+        if (!response.IsSuccessStatusCode) return;
+        _db.SetConfig("telegram_menu", want);
+        await Send(want.Length > 0 ? "Commands are on. Tap one below; you will be asked for a code when it is needed."
+            : "Commands are off.", want.Length > 0 ? Buttons : new { remove_keyboard = true });
+    }
 
     // Only the saved private chat is obeyed, and only while the message is fresh
     private async Task Listen(string? url)
@@ -104,7 +135,7 @@ public sealed partial class Announcer
                 return true;
             case "/devices" or "/history" or "/disconnect" or "/lock" or "/off" or "/on" or "/restart":
                 if (UtcNow < _unlockedUntil) return await Run(message);
-                _waiting = message;
+                (_waiting, _waitingUntil) = (message, UtcNow.AddMinutes(2));
                 await Send("Send the 6-digit code from your authenticator app.");
                 return true;
             default:
@@ -121,14 +152,25 @@ public sealed partial class Announcer
         if (!right)
         {
             _log.Add("Wrong Telegram code", new ClientInfo("", "Telegram"));
-            if (++_wrongCodes >= MostWrongCodes) { _wrongCodes = 0; _pausedUntil = UtcNow + Pause; CloseUnlock(); }
+            // Counted until a right code, and kept across restarts
+            var wrong = (int.TryParse(_db.GetConfig("telegram_wrong"), out var before) ? before : 0) + 1;
+            _db.SetConfig("telegram_wrong", wrong.ToString());
+            if (wrong >= TooManyWrongCodes)
+            {
+                _log.Add("Telegram commands turned off after wrong codes", new ClientInfo("", "Telegram"));
+                await Send("Too many wrong codes. Commands are now off; turn them on again in Dhurta Host on the PC.");
+                CommandsOff();
+                return false;
+            }
+            if (wrong % MostWrongCodes == 0) { _pausedUntil = UtcNow + Pause; CloseUnlock(); }
             await Send("That code is not right, or was already used.");
             return true;
         }
-        _wrongCodes = 0;
+        _db.SetConfig("telegram_wrong", "0");
         _unlockedUntil = UtcNow.AddMinutes(UnlockMinutes);
         _log.Add("Telegram commands unlocked", new ClientInfo("", "Telegram"));
-        var next = _waiting;
+        // An old request is not carried out by a code typed much later
+        var next = UtcNow < _waitingUntil ? _waiting : "";
         _waiting = "";
         if (next.Length > 0) return await Run(next);
         await Send($"Unlocked for {UnlockMinutes} minutes.\n{Help}");

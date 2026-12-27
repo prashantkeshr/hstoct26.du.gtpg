@@ -53,6 +53,22 @@ internal static class SecurityDialogs
         return form;
     }
 
+    /// <summary>
+    /// Yes or no. Not Windows' own message box: that one takes clicks from a connected device,
+    /// because the app cannot filter them there.
+    /// </summary>
+    public static bool Confirm(IWin32Window owner, string question)
+    {
+        var (form, page) = Window("Please confirm");
+        using var _ = form;
+        page.Controls.AddRange([
+            Note(question, Ink),
+            Button("No", Card, () => form.DialogResult = DialogResult.No),
+            Button("Yes", Accent, () => form.DialogResult = DialogResult.Yes),
+        ]);
+        return form.ShowDialog(owner) == DialogResult.Yes;
+    }
+
     public static bool ChangePassword(IWin32Window owner, Action<string> save)
     {
         var (form, page) = Window("Change password");

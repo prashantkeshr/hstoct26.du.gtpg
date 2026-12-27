@@ -191,12 +191,11 @@ public sealed class InputService
     private static bool IsExtendedKey(string? code, ushort vk)
     {
         // Right-side modifiers and navigation cluster need EXTENDEDKEY flag
-        if (code is "ControlRight" or "AltRight" or "MetaRight") return true;
+        if (code is "ControlRight" or "AltRight" or "MetaRight" or "NumpadEnter") return true;
         return vk is >= 0x21 and <= 0x28  // navigation: PgUp/PgDn/End/Home/Arrows
             or 0x2D or 0x2E               // Insert, Delete
             or 0x5B or 0x5C              // Win keys
-            or 0x6F                       // Numpad Divide
-            or 0x0D;                      // could be NumpadEnter — covered by code check
+            or 0x6F;                      // Numpad Divide
     }
 
     // ── Key tables ────────────────────────────────────────────────────────────

@@ -137,7 +137,7 @@ public static class AuthEndpoints
 
         // ── Refresh ───────────────────────────────────────────────────────
         group.MapPost("/refresh", async (RefreshRequest req, DatabaseService db,
-            AuthService auth, DeviceService device, HttpContext ctx) =>
+            AuthService auth, DeviceService device, DhurtaHost.Handlers.WebSocketHandler sessions, HttpContext ctx) =>
         {
             var ip = GetClientIp(ctx);
 
@@ -156,7 +156,8 @@ public static class AuthEndpoints
                 return Results.Unauthorized();
 
             // Revoke old session, issue new one
-            db.RevokeSession(sessionId);
+            // Only one of two renewals arriving together may carry on
+            if (!db.RevokeSession(sessionId)) return Results.Unauthorized();
 
             var user = db.GetUser(session.UserId);
             if (user is null) return Results.Unauthorized();
@@ -169,6 +170,7 @@ public static class AuthEndpoints
             newSession.Approval = session.Approval;
             newSession.Method = session.Method;
             db.InsertSession(newSession);
+            sessions.SessionRenewed(sessionId, newSession.Id);
 
             return Results.Ok(new
             {
@@ -181,7 +183,7 @@ public static class AuthEndpoints
 
         // ── Logout ────────────────────────────────────────────────────────
         // Only the signed-in session can end itself; an expired token still proves which one that is
-        group.MapPost("/logout", (DatabaseService db, AuthService auth, HttpContext ctx) =>
+        group.MapPost("/logout", (DatabaseService db, AuthService auth, DhurtaHost.Handlers.WebSocketHandler sessions, HttpContext ctx) =>
         {
             var header = ctx.Request.Headers.Authorization.FirstOrDefault();
             if (header is null || !header.StartsWith("Bearer ")
@@ -189,6 +191,7 @@ public static class AuthEndpoints
                 || auth.GetSessionId(principal) is not { } sessionId)
                 return Results.Unauthorized();
             db.RevokeSession(sessionId);
+            sessions.DisconnectSessions([sessionId]); // signing out also ends what is still open
             return Results.Ok(new { message = "Logged out." });
         });
 

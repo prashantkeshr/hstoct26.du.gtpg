@@ -88,6 +88,8 @@ public sealed class MainForm : Form
     public event Action? TelegramOffRequested;
     public event Action? CommandsSetupRequested;
     public event Action? CommandsOffRequested;
+    public event Action? LogRequested;
+    private readonly Button _viewLog = ActionButton("View app log", Card);
     private readonly Label _commandsState = Text("Commands: off", 9.5f, Muted);
     private readonly Button _commandsSet = ActionButton("Allow commands from my bot…", Card);
     private readonly Button _commandsOff = ActionButton("Stop taking commands", Card);
@@ -348,6 +350,7 @@ public sealed class MainForm : Form
         _telegramOff.Click += (_, _) => TelegramOffRequested?.Invoke();
         _commandsSet.Click += (_, _) => CommandsSetupRequested?.Invoke();
         _commandsOff.Click += (_, _) => CommandsOffRequested?.Invoke();
+        _viewLog.Click += (_, _) => LogRequested?.Invoke();
 
         page.Controls.AddRange([
             Heading("Updates"), _updateState, _update,
@@ -364,8 +367,9 @@ public sealed class MainForm : Form
             Option(AgentOption.NotifyOnConnect, "Notify me when a device connects"),
             Option(AgentOption.RecordHistory, "Record connection history"),
             Text("Keep history for", 9.5f, Ink), _retention,
-            Text("Stored only on this PC: your account (password as a hash), access keys (as hashes), sessions and history. Clipboard text and screen pictures are not saved.", 8.5f, Muted),
+            Text("Stored only on this PC: your account (password as a hash), access keys (as hashes), sessions, history and a size-limited app log. Clipboard text and screen pictures are not saved.", 8.5f, Muted),
             data,
+            _viewLog,
             Heading("Find this PC after a restart"),
             Option(AgentOption.FindLink, "Let my paired devices look up the new link (ntfy.sh)"),
             Text("The new address is encrypted and signed by this PC, then posted to the free ntfy.sh service. ntfy.sh cannot read it, but sees this PC's internet address. Sign in once from each device after turning this on.", 8.5f, Muted),
@@ -550,9 +554,7 @@ public sealed class MainForm : Form
         return box;
     }
 
-    public bool Confirm(string question) =>
-        MessageBox.Show(this, question, "Dhurta Host", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    public bool Confirm(string question) => SecurityDialogs.Confirm(this, question);
 
     private static void Launch(string target) => System.Diagnostics.Process.Start(
         new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true });

@@ -23,7 +23,7 @@ public sealed class AuthService
 
     public void Initialize()
     {
-        var secretB64 = _db.GetConfig("jwt_secret")!;
+        var secretB64 = _db.GetSecret("jwt_secret")!;
         var keyBytes = Convert.FromBase64String(secretB64);
         var key = new SymmetricSecurityKey(keyBytes);
         _signingCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
