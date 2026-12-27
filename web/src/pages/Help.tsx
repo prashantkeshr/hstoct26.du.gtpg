@@ -92,7 +92,8 @@ $sc.Save()`}
             <p>
               <strong className="text-zinc-200">Finding your PC after a restart.</strong>{' '}
               Your link changes when the PC restarts. In Dhurta Host under Settings you can let paired devices look up the
-              new one (an encrypted, signed note on ntfy.sh), or have your own Telegram bot message it to you. Both are off
+              new one (an encrypted, signed note on ntfy.sh), or have your own Telegram bot message it to you. If you allow it, the bot also takes
+              commands (restart, disconnect, lock and more) after a code from your authenticator app. Both are off
               until you turn them on. After turning on the lookup, sign in once from each device. The PC comes online only
               after someone has signed in to Windows.
             </p>

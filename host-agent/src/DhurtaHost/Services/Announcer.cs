@@ -11,7 +11,7 @@ namespace DhurtaHost.Services;
 /// Both ways are off until turned on at the PC: an encrypted, signed note on ntfy.sh that a
 /// paired browser reads by itself, and messages to the owner's own Telegram bot.
 /// </summary>
-public sealed class Announcer : IDisposable
+public sealed partial class Announcer : IDisposable
 {
     private const int MostWaiting = 40;
     private static readonly TimeSpan Repost = TimeSpan.FromHours(4); // ntfy.sh keeps a note for 12
@@ -64,6 +64,9 @@ public sealed class Announcer : IDisposable
 
     public string TelegramChat => _db.GetConfig("telegram_chat") ?? "";
 
+    /// <summary>Set while the setup window is open, which reads the bot's messages itself.</summary>
+    public bool Paused { get; set; }
+
     public static bool IsToken(string token) => Regex.IsMatch(token, @"^\d{5,}:[\w-]{30,}$");
     public static bool IsChat(string chat) => Regex.IsMatch(chat, @"^-?\d{3,}$");
 
@@ -71,6 +74,8 @@ public sealed class Announcer : IDisposable
     {
         _db.SetConfig("telegram_token", Protect(token));
         _db.SetConfig("telegram_chat", chat);
+        _db.SetConfig("telegram_offset", ""); // message numbers belong to one bot
+        CloseUnlock();
         _told = "";
     }
 
@@ -78,6 +83,7 @@ public sealed class Announcer : IDisposable
     {
         _db.SetConfig("telegram_token", "");
         _db.SetConfig("telegram_chat", "");
+        CommandsOff();
         _lines.Clear();
         Problem = "";
     }
@@ -163,10 +169,14 @@ public sealed class Announcer : IDisposable
             if (url is not null && url != _told
                 && await Send($"Dhurta Host on {Environment.MachineName} is online.\n{url}\n\nOpen it on a paired device and sign in.")) _told = url;
 
-            if (_lines.IsEmpty) return;
-            var batch = _lines.Take(15).ToList();
-            if (await Send($"{Environment.MachineName}:\n{string.Join("\n", batch)}"))
-                foreach (var _ in batch) _lines.TryDequeue(out var _);
+            if (!_lines.IsEmpty)
+            {
+                var batch = _lines.Take(15).ToList();
+                if (await Send($"{Environment.MachineName}:\n{string.Join("\n", batch)}"))
+                    foreach (var _ in batch) _lines.TryDequeue(out var _);
+            }
+
+            if (TelegramCommands && !Paused) await Listen(url);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {

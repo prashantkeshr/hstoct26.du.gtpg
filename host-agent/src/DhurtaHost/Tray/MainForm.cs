@@ -14,7 +14,7 @@ public sealed record AgentStatus(
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
     bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode, bool SendVideo,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl, bool CameraOn, bool SignInPaused, bool CameraPaused,
-    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "", bool AppAccessOn = false, bool SelfRepair = true);
+    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "", bool AppAccessOn = false, bool SelfRepair = true, bool TelegramCommands = false);
 
 public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption, FindLink, TelegramAlerts, SelfRepair }
 
@@ -86,6 +86,11 @@ public sealed class MainForm : Form
     public event Action? ClearPausesRequested;
     public event Action? TelegramSetupRequested;
     public event Action? TelegramOffRequested;
+    public event Action? CommandsSetupRequested;
+    public event Action? CommandsOffRequested;
+    private readonly Label _commandsState = Text("Commands: off", 9.5f, Muted);
+    private readonly Button _commandsSet = ActionButton("Allow commands from my bot…", Card);
+    private readonly Button _commandsOff = ActionButton("Stop taking commands", Card);
     private readonly Label _telegramState = Text("Off", 9.5f, Muted);
     private readonly Label _sendProblem = Text("", 8.5f, Warn);
     private readonly Button _telegramSet = ActionButton("Set up Telegram…", Card);
@@ -341,6 +346,8 @@ public sealed class MainForm : Form
         _restart.Click += (_, _) => RestartRequested?.Invoke();
         _telegramSet.Click += (_, _) => TelegramSetupRequested?.Invoke();
         _telegramOff.Click += (_, _) => TelegramOffRequested?.Invoke();
+        _commandsSet.Click += (_, _) => CommandsSetupRequested?.Invoke();
+        _commandsOff.Click += (_, _) => CommandsOffRequested?.Invoke();
 
         page.Controls.AddRange([
             Heading("Updates"), _updateState, _update,
@@ -364,6 +371,8 @@ public sealed class MainForm : Form
             Text("The new address is encrypted and signed by this PC, then posted to the free ntfy.sh service. ntfy.sh cannot read it, but sees this PC's internet address. Sign in once from each device after turning this on.", 8.5f, Muted),
             Heading("Telegram messages"), _telegramState, _telegramSet, _telegramOff,
             Option(AgentOption.TelegramAlerts, "Also message me about sign-ins and connections"),
+            _commandsState, _commandsSet, _commandsOff,
+            Text("With a code from an authenticator app, you can send your bot commands: see devices and history, disconnect, lock, turn remote access off or on, and restart.", 8.5f, Muted),
             Text("Your own bot sends you the new address, and these alerts if ticked. Telegram can read them. Your password and encryption key are never sent.", 8.5f, Muted),
             _sendProblem,
             Heading("General"),
@@ -444,6 +453,11 @@ public sealed class MainForm : Form
         Set(AgentOption.RequireEncryption, s.RequireEncryption);
         Set(AgentOption.FindLink, s.FindLink);
         Set(AgentOption.TelegramAlerts, s.TelegramAlerts);
+        _commandsState.Visible = _commandsSet.Visible = s.TelegramOn;
+        _commandsState.Text = s.TelegramCommands ? "Commands: on, with a code" : "Commands: off";
+        _commandsState.ForeColor = s.TelegramCommands ? Good : Muted;
+        _commandsSet.Text = s.TelegramCommands ? "Set up the command code again…" : "Allow commands from my bot…";
+        _commandsOff.Visible = s.TelegramOn && s.TelegramCommands;
         _telegramState.Text = s.TelegramOn ? "On" : "Off";
         _telegramState.ForeColor = s.TelegramOn ? Good : Muted;
         _telegramSet.Text = s.TelegramOn ? "Change Telegram details…" : "Set up Telegram…";

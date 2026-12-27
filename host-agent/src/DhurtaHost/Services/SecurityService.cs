@@ -82,7 +82,7 @@ public sealed class SecurityService
     public static long CurrentStep => DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30;
 
     // One step either side allows for a phone clock that is slightly off
-    private static long? Match(string secret, string code)
+    internal static long? Match(string secret, string code)
     {
         for (var drift = -1; drift <= 1; drift++)
             if (CryptographicOperations.FixedTimeEquals(

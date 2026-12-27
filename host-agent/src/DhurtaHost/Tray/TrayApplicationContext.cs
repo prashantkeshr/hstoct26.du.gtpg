@@ -144,10 +144,31 @@ public sealed class TrayApplicationContext : ApplicationContext
         _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); _appAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
         _form.TelegramSetupRequested += () =>
         {
+            _announcer.Paused = true;
             if (SecurityDialogs.Telegram(_form, _announcer)) Record("Telegram messages set up");
+            _announcer.Paused = false;
             Refresh();
         };
         _form.TelegramOffRequested += () => { Record("Telegram messages turned off"); _announcer.TelegramOff(); Refresh(); };
+        _form.CommandsSetupRequested += () =>
+        {
+            if (SecurityDialogs.CommandCode(_form, _announcer)) Record("Telegram commands allowed");
+            Refresh();
+        };
+        _form.CommandsOffRequested += () => { _announcer.CommandsOff(); Record("Telegram commands turned off"); Refresh(); };
+        _announcer.Perform = command =>
+        {
+            var done = new TaskCompletionSource<string>();
+            _form.BeginInvoke(() => done.SetResult(Perform(command)));
+            return done.Task.Wait(TimeSpan.FromSeconds(10)) ? done.Task.Result : "Dhurta Host is not responding. Send /restart.";
+        };
+        _announcer.RestartAsked += () =>
+        {
+            var taken = new ManualResetEventSlim();
+            _form.BeginInvoke(() => { taken.Set(); Restart("Restarted from Telegram"); });
+            // A window that no longer responds cannot restart itself politely
+            if (!taken.Wait(TimeSpan.FromSeconds(15))) { Program.StartAgain(); Environment.Exit(1); }
+        };
         _form.AppPasswordRequested += () =>
         {
             var owner = _db.GetOwner();
@@ -438,7 +459,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.CheckUpdates, _updateStatus,
             _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode, _settings.SendVideo,
             _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked || _appAccess.Locked,
-            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem, _appAccess.IsOn, _settings.SelfRepair));
+            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem, _appAccess.IsOn, _settings.SelfRepair, _announcer.TelegramCommands));
 
         var live = _sessions.Connections.Select(c => c.Id).ToHashSet();
         foreach (var (id, chat) in _chats)
@@ -485,6 +506,36 @@ public sealed class TrayApplicationContext : ApplicationContext
                 break;
         }
         Refresh();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool LockWorkStation();
+
+    // A command from the owner's Telegram chat, already checked against their code
+    private string Perform(string command)
+    {
+        var live = _sessions.Connections;
+        switch (command)
+        {
+            case "/devices":
+                return live.Count == 0 ? "Nobody is connected."
+                    : string.Join("\n", live.Select(c => $"{c.Device} ({c.Ip}), since {c.Since:HH:mm}"));
+            case "/history":
+                var recent = _accessLog.Recent(12);
+                return recent.Count == 0 ? "No history." : string.Join("\n", recent.Select(e => $"{e.At:dd MMM HH:mm}  {e.Event}  {e.Device}"));
+            case "/disconnect":
+                foreach (var c in live) _sessions.Disconnect(c.Id);
+                Refresh();
+                return $"Ended {live.Count} connection(s). Those devices must sign in again.";
+            case "/lock":
+                return LockWorkStation() ? "Windows is locked." : "Windows could not be locked.";
+            case "/off":
+            case "/on":
+                OnOptionChanged(AgentOption.RemoteAccess, command == "/on");
+                Refresh();
+                return command == "/on" ? "Remote access is on. The link follows." : "Remote access is off. Send /on to turn it back on.";
+            default:
+                return "Unknown command.";
+        }
     }
 
     private void Restart(string why)

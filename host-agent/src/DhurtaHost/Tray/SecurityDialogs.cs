@@ -150,6 +150,38 @@ internal static class SecurityDialogs
         return form.ShowDialog(owner) == DialogResult.OK;
     }
 
+    /// <summary>Pairs an authenticator app, whose codes unlock commands sent to the bot.</summary>
+    public static bool CommandCode(IWin32Window owner, Announcer announcer)
+    {
+        var (form, page) = Window("Commands from Telegram");
+        using var _ = form;
+        var secret = SecurityService.NewSecret();
+        var uri = $"otpauth://totp/{Uri.EscapeDataString("Dhurta Telegram:" + Environment.MachineName)}?secret={secret}&issuer=Dhurta%20Telegram";
+        using var generator = new QRCodeGenerator();
+        using var data = generator.CreateQrCode(uri, QRCodeGenerator.ECCLevel.M);
+        using var stream = new MemoryStream(new PngByteQRCode(data).GetGraphic(6));
+        using var image = Image.FromStream(stream);
+        var qr = new PictureBox { Size = new Size(200, 200), SizeMode = PictureBoxSizeMode.Zoom, Image = new Bitmap(image) };
+        var minutes = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200 };
+        minutes.Items.AddRange(["5 minutes", "10 minutes", "30 minutes"]);
+        minutes.SelectedIndex = announcer.UnlockMinutes switch { 5 => 0, 30 => 2, _ => 1 };
+        var code = Field(password: false);
+        var problem = Note("", Color.FromArgb(248, 113, 113));
+        page.Controls.AddRange([
+            Note("1. In an authenticator app, scan this:", Ink), qr,
+            Note($"Or type this key: {secret}", Muted),
+            Note("2. After a code, the bot stays open for:", Ink), minutes,
+            Note("3. Enter the 6-digit code the app shows now:", Ink), code, problem,
+            Button("Turn commands on", Accent, () =>
+            {
+                if (announcer.EnableCommands(secret, code.Text.Trim(), minutes.SelectedIndex switch { 0 => 5, 2 => 30, _ => 10 }))
+                    form.DialogResult = DialogResult.OK;
+                else problem.Text = "That code is not right. Check the phone's clock and try again.";
+            }),
+        ]);
+        return form.ShowDialog(owner) == DialogResult.OK;
+    }
+
     public static void SetUpTwoFactor(IWin32Window owner, SecurityService security, string deviceName)
     {
         var (form, page) = Window("Turn on two-step sign-in");
