@@ -1,4 +1,6 @@
+using System.Net.Http.Headers;
 using System.Text.Json;
+using QRCoder;
 
 namespace DhurtaHost.Services;
 
@@ -10,13 +12,13 @@ public sealed partial class Announcer
 {
     private const int MostWrongCodes = 5, TooManyWrongCodes = 10;
     private static readonly TimeSpan Pause = TimeSpan.FromMinutes(15);
-    private const string Help = "/status: is it running, and the link\n/devices: who is connected\n/history: recent activity\n"
+    private const string Help = "/status: is it running, and the link\n/qr: QR code to connect a device\n/devices: who is connected\n/history: recent activity\n"
         + "/disconnect: end every connection\n/lock: lock Windows\n/off and /on: remote access\n/restart: restart Dhurta Host\n/end: close this unlock";
 
     // Shown in the bot's menu, and as buttons under the message box
     private static readonly (string Command, string About)[] Menu =
     [
-        ("status", "Is it running, and the link"), ("devices", "Who is connected"), ("history", "Recent activity"),
+        ("status", "Is it running, and the link"), ("qr", "QR code to connect a device"), ("devices", "Who is connected"), ("history", "Recent activity"),
         ("disconnect", "End every connection"), ("lock", "Lock Windows"), ("end", "Ask for a code again"),
         ("off", "Turn remote access off"), ("on", "Turn remote access on"), ("restart", "Restart Dhurta Host"),
     ];
@@ -67,10 +69,11 @@ public sealed partial class Announcer
     // Puts the menu and buttons into the owner's chat, and takes them away when commands are turned off
     private async Task ShowMenu()
     {
-        var want = TelegramCommands ? TelegramChat : "";
+        // The number goes up when the list changes, so an older menu is replaced
+        var want = TelegramCommands ? $"{TelegramChat}|2" : "";
         var shown = _db.GetConfig("telegram_menu") ?? "";
         if (want == shown || Secret("telegram_token") is not { } token) return;
-        var scope = new { type = "chat", chat_id = want.Length > 0 ? want : shown };
+        var scope = new { type = "chat", chat_id = (want.Length > 0 ? want : shown).Split('|')[0] };
         using var response = want.Length > 0
             ? await _http.PostAsJsonAsync($"{TelegramBase}/bot{token}/setMyCommands",
                 new { scope, commands = Menu.Select(c => new { command = c.Command, description = c.About }) })
@@ -133,8 +136,8 @@ public sealed partial class Announcer
                 CloseUnlock();
                 await Send("Closed. A code is needed again.");
                 return true;
-            case "/devices" or "/history" or "/disconnect" or "/lock" or "/off" or "/on" or "/restart":
-                if (UtcNow < _unlockedUntil) return await Run(message);
+            case "/qr" or "/devices" or "/history" or "/disconnect" or "/lock" or "/off" or "/on" or "/restart":
+                if (UtcNow < _unlockedUntil) return await Run(message, url);
                 (_waiting, _waitingUntil) = (message, UtcNow.AddMinutes(2));
                 await Send("Send the 6-digit code from your authenticator app.");
                 return true;
@@ -172,9 +175,65 @@ public sealed partial class Announcer
         // An old request is not carried out by a code typed much later
         var next = UtcNow < _waitingUntil ? _waiting : "";
         _waiting = "";
-        if (next.Length > 0) return await Run(next);
+        if (next.Length > 0) return await Run(next, url);
         await Send($"Unlocked for {UnlockMinutes} minutes.\n{Help}");
         return true;
+    }
+
+    // ── The QR code ──────────────────────────────────────────────────────────
+
+    public static readonly TimeSpan CodeShownFor = TimeSpan.FromMinutes(2);
+    private const string SentCodes = "telegram_qr"; // messages still to be removed, as number:when
+
+    // The same code the window shows. It carries the encryption key, so it does not stay in the chat
+    private async Task SendCode(string? url)
+    {
+        if (url is null) { await Send("No internet link right now, so there is nothing to scan."); return; }
+        if (Secret("telegram_token") is not { } token) return;
+
+        var link = $"{Tray.MainForm.WebAppUrl}#host={Uri.EscapeDataString(url)}&key={_key.Text}";
+        using var generator = new QRCodeGenerator();
+        using var data = generator.CreateQrCode(link, QRCodeGenerator.ECCLevel.M);
+        var picture = new ByteArrayContent(new PngByteQRCode(data).GetGraphic(8));
+        picture.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        using var form = new MultipartFormDataContent
+        {
+            { new StringContent(TelegramChat), "chat_id" },
+            { new StringContent("true"), "protect_content" }, // cannot be forwarded or saved from the chat
+            { new StringContent($"Scan with the device you want to connect, then sign in. Removed in {(int)CodeShownFor.TotalMinutes} minutes."), "caption" },
+            { picture, "photo", "dhurta.png" },
+        };
+        using var response = await _http.PostAsync($"{TelegramBase}/bot{token}/sendPhoto", form);
+        if (!response.IsSuccessStatusCode) { await Send("Telegram did not accept the picture. Try again."); return; }
+        try
+        {
+            using var answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var id = answer.RootElement.GetProperty("result").GetProperty("message_id").GetInt64();
+            var waiting = _db.GetConfig(SentCodes);
+            _db.SetConfig(SentCodes, $"{(waiting is { Length: > 0 } ? waiting + "," : "")}{id}:{(UtcNow + CodeShownFor).Ticks}");
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            await Send("Delete that picture yourself: it could not be noted for removal.");
+        }
+    }
+
+    // Kept in the database, so a restart does not leave a picture behind
+    private async Task RemoveCodes(bool all = false)
+    {
+        if (_db.GetConfig(SentCodes) is not { Length: > 0 } waiting || Secret("telegram_token") is not { } token) return;
+        var chat = TelegramChat; // read before the first wait: "Turn Telegram off" clears it
+        foreach (var entry in waiting.Split(','))
+        {
+            var parts = entry.Split(':');
+            if (parts.Length != 2 || !long.TryParse(parts[0], out var id) || !long.TryParse(parts[1], out var due)) continue;
+            if (!all && UtcNow.Ticks < due) continue;
+            using var response = await _http.PostAsJsonAsync($"{TelegramBase}/bot{token}/deleteMessage", new { chat_id = chat, message_id = id });
+            // "Bad request" means it is already gone, or too old to remove: either way, stop trying
+            if (!response.IsSuccessStatusCode && response.StatusCode != System.Net.HttpStatusCode.BadRequest) continue;
+            var left = (_db.GetConfig(SentCodes) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Where(e => e != entry);
+            _db.SetConfig(SentCodes, string.Join(",", left));
+        }
     }
 
     // A code works once
@@ -184,7 +243,7 @@ public sealed partial class Announcer
         return true;
     }
 
-    private async Task<bool> Run(string command)
+    private async Task<bool> Run(string command, string? url)
     {
         _log.Add($"Telegram command {command}", new ClientInfo("", "Telegram"));
         if (command == "/restart")
@@ -193,6 +252,7 @@ public sealed partial class Announcer
             RestartAsked?.Invoke();
             return false;
         }
+        if (command == "/qr") { await SendCode(url); return true; }
         await Send(Perform?.Invoke(command) ?? "Dhurta Host could not do that.");
         return true;
     }

@@ -89,12 +89,14 @@ public sealed partial class Announcer : IDisposable
         _db.SetConfig("telegram_chat", chat);
         _db.SetConfig("telegram_offset", ""); // message numbers belong to one bot
         _db.SetConfig("telegram_menu", "");
+        _db.SetConfig("telegram_qr", ""); // those belong to the old bot
         CloseUnlock();
         _told = "";
     }
 
     public void TelegramOff()
     {
+        _ = Try(() => RemoveCodes(all: true)); // while the token is still here
         _db.SetConfig("telegram_token", "");
         _db.SetConfig("telegram_chat", "");
         CommandsOff();
@@ -203,6 +205,7 @@ public sealed partial class Announcer : IDisposable
         if (!TelegramOn) return;
         if (DateTime.UtcNow >= _sendAfter)
         {
+            await RemoveCodes();
             if (url is not null && url != _told
                 && await Send($"Dhurta Host on {Environment.MachineName} is online.\n{url}\n\nOpen it on a paired device and sign in.")) _told = url;
 
