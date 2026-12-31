@@ -90,6 +90,8 @@ public sealed class MainForm : Form
     public event Action? CommandsOffRequested;
     public event Action? LogRequested;
     public event Action? ExitRequested;
+    private readonly Label _nobody = Text("No one is connected.", 9.5f, Muted);
+    private readonly Label _noHistory = Text("Nothing has happened yet.", 9.5f, Muted);
     private readonly Button _power = ActionButton("Stop remote access", Card);
     private bool _remoteOn = true;
     private readonly Button _viewLog = ActionButton("View app log", Card);
@@ -154,6 +156,7 @@ public sealed class MainForm : Form
             Style(tab, Card);
             var scroller = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
             scroller.Controls.Add(page);
+            DarkScrollbars(scroller);
             tab.Click += (_, _) => ShowPage(tab);
             tabs.Controls.Add(tab);
             host.Controls.Add(scroller);
@@ -194,6 +197,13 @@ public sealed class MainForm : Form
         Style(_copy, Accent);
         _copy.EnabledChanged += (_, _) => _copy.BackColor = _copy.Enabled ? Accent : Card;
         _copy.Click += (_, _) => CopyLink();
+        // Windows draws switched-off text nearly black, which is unreadable here
+        _copy.Paint += (_, e) =>
+        {
+            if (_copy.Enabled) return;
+            e.Graphics.Clear(_copy.BackColor);
+            TextRenderer.DrawText(e.Graphics, _copy.Text, _copy.Font, _copy.ClientRectangle, Muted);
+        };
         var linkRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
         _link.Margin = new Padding(0, 3, 10, 0);
         _copy.Margin = Padding.Empty;
@@ -201,7 +211,7 @@ public sealed class MainForm : Form
         linkRow.Controls.Add(_copy);
 
         _power.Click += (_, _) => TogglePower();
-        var exit = ActionButton("Exit Dhurta Host", Card);
+        var exit = Careful(ActionButton("Exit Dhurta Host", Card));
         exit.Click += (_, _) =>
         {
             if (Confirm("Exit Dhurta Host? Nobody can connect until it is opened again.")) ExitRequested?.Invoke();
@@ -209,7 +219,7 @@ public sealed class MainForm : Form
         var open = ActionButton("Open web app", Accent);
         open.Click += (_, _) => Launch(WebAppUrl);
 
-        page.Controls.AddRange([_state, _hint, _power, linkRow, _qr, _qrHint, Heading("Status"), _account, _summary, _device, open, exit,
+        page.Controls.AddRange([_state, _hint, linkRow, _qr, _qrHint, _power, Heading("Status"), _account, _summary, _device, open, exit,
             Text("Closing this window keeps Dhurta Host in the tray.", 8.5f, Muted)]);
         return page;
     }
@@ -256,19 +266,19 @@ public sealed class MainForm : Form
             if (row?.Tag is string id) ChatRequested?.Invoke(id);
         };
 
-        var signOut = ActionButton("Sign out all devices", Card);
+        var signOut = Careful(ActionButton("Sign out all devices", Card));
         signOut.Click += (_, _) =>
         {
             if (Confirm("Sign out every device? Each one must sign in again. Access keys stay valid."))
                 SignOutAllRequested?.Invoke();
         };
-        var clear = ActionButton("Clear history", Card);
+        var clear = Careful(ActionButton("Clear history", Card));
         clear.Click += (_, _) =>
         {
             if (Confirm("Delete the whole connection history?")) ClearHistoryRequested?.Invoke();
         };
 
-        page.Controls.AddRange([Heading("Connected now"), _live, chat, signOut, Heading("History"), Text("Double-click a line to see everything known about that device.", 8.5f, Muted), _history, clear,
+        page.Controls.AddRange([Heading("Connected now"), _nobody, _live, chat, signOut, Heading("History"), Text("Double-click a line to see everything known about that device.", 8.5f, Muted), _noHistory, _history, clear,
             Text("The IP address is the one the internet sees, not the phone's address on your Wi-Fi. Hover a cell to see it in full. A device that holds an access key can sign in again until you revoke the key in the web app.", 8.5f, Muted)]);
         return page;
     }
@@ -375,6 +385,11 @@ public sealed class MainForm : Form
             Heading("Updates"), _updateState, _update,
             Option(AgentOption.CheckUpdates, "Check for new versions once a day"),
             Text("Asks GitHub for the latest release. Nothing is installed until you click.", 8.5f, Muted),
+            Heading("Startup"),
+            Option(AgentOption.StartWithWindows, "Start with Windows"),
+            Option(AgentOption.SelfRepair, "Restart on its own if it stops working"),
+            Option(AgentOption.ReopenIfClosed, "Open again if it is closed or killed"),
+            Text("Checked every 2 minutes; choosing Exit still closes it. A restart makes a new link.", 8.5f, Muted),
             Heading("Access"),
             Option(AgentOption.RemoteAccess, "Remote access over the internet"),
             Option(AgentOption.AllowInput, "Allow mouse and keyboard control (off = view only)"),
@@ -401,11 +416,6 @@ public sealed class MainForm : Form
             Heading("General"),
             Option(AgentOption.KeepAwake, "Keep PC and screen awake while remote access is on"),
             Text("Uses more battery. Closing the lid or pressing the power button still sleeps the PC.", 8.5f, Muted),
-            Option(AgentOption.StartWithWindows, "Start with Windows"),
-            Option(AgentOption.SelfRepair, "Restart on its own if it stops working"),
-            Option(AgentOption.ReopenIfClosed, "Open again if it is closed or killed"),
-            Text("Checked every 2 minutes. Choosing Exit still closes it.", 8.5f, Muted),
-            Text("A new link is made when this happens, as after any restart.", 8.5f, Muted),
             _restart,
         ]);
         return page;
@@ -462,6 +472,10 @@ public sealed class MainForm : Form
             (Tag: c.Id, Cells: new object[] { c.Device, c.Ip, c.Since.ToString("HH:mm") })));
         Fill(_history, ref _historyShown, s.History.Select(h =>
             (Tag: $"{h.Event}\n{h.At:dd MMM yyyy HH:mm:ss}\n{h.Device}\nIP address: {h.Ip}\n\n{h.Details}", Cells: new object[] { h.At.ToString("dd MMM HH:mm"), h.Event, h.Device, h.Ip })));
+        _live.Visible = s.Connections.Count > 0;
+        _nobody.Visible = !_live.Visible;
+        _history.Visible = s.History.Count > 0;
+        _noHistory.Visible = !_history.Visible;
 
         Set(AgentOption.RemoteAccess, s.RemoteAccess);
         _remoteOn = s.RemoteAccess;
@@ -589,6 +603,23 @@ public sealed class MainForm : Form
         FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
         Padding = new Padding(20, 8, 0, 16),
     };
+
+    private static void DarkScrollbars(Control control)
+    {
+        if (control is ScrollableControl or ScrollBar or DataGridView or TextBoxBase)
+            control.HandleCreated += (_, _) => SetWindowTheme(control.Handle, "DarkMode_Explorer", null);
+        foreach (Control child in control.Controls) DarkScrollbars(child);
+    }
+
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr window, string? app, string? id);
+
+    private static Button Careful(Button button)
+    {
+        button.FlatAppearance.BorderSize = 1;
+        button.FlatAppearance.BorderColor = Color.FromArgb(185, 28, 28);
+        return button;
+    }
 
     private static DataGridView Grid(int height, params (string Title, int Width)[] columns)
     {

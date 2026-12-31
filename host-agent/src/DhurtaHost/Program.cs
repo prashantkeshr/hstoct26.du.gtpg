@@ -43,8 +43,18 @@ public partial class Program
         }
         if (after >= 0) args = args.Where((_, i) => i != after && i != after + 1).ToArray();
 
+        // Set on a copy that was started because the one before failed to start
+        var retry = Array.IndexOf(args, "--retry");
+        if (retry >= 0 && retry + 1 < args.Length && int.TryParse(args[retry + 1], out _attempt))
+        {
+            Thread.Sleep(TimeSpan.FromSeconds(10 * Math.Clamp(_attempt, 0, StartRetries))); // whatever was in the way may pass
+            args = args.Where((_, i) => i != retry && i != retry + 1).ToArray();
+        }
+
         // Enforce single instance — second launch shows tray hint and exits
-        using var mutex = new Mutex(true, "Global\\DhurtaHostSingleInstance", out bool isNewInstance);
+        using var mutex = new Mutex(true, "Global\\DhurtaHostSingleInstance"
+            // A copy under test, with its own data, may run beside the installed one
+            + (Environment.GetEnvironmentVariable("DHURTA_DATA_DIR") is null ? "" : "-test"), out bool isNewInstance);
         if (!isNewInstance)
         {
             if (EventWaitHandle.TryOpenExisting(ShowSignalName, out var running))
@@ -95,8 +105,10 @@ public partial class Program
             _running = host.Services.GetRequiredService<AgentSettings>();
 
             using var showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ShowSignalName);
-            Application.Run(new TrayApplicationContext(
-                host.Services, cts, showSignal, startHidden: args.Contains("--tray")));
+            var context = new TrayApplicationContext(
+                host.Services, cts, showSignal, startHidden: args.Contains("--tray"));
+            _started = true;
+            Application.Run(context);
 
             cts.Cancel();
             host.Services.GetRequiredService<ScreenCaptureService>().Stop();
@@ -106,25 +118,40 @@ public partial class Program
         }
         catch (Exception ex)
         {
+            if (!_started && TryStartingAgain(ex)) Environment.Exit(1);
             ShowFatalError(ex);
         }
+    }
+
+    private const int StartRetries = 3;
+    private static int _attempt, _showing;
+    private static bool _started; // the window and tray icon are up
+
+    // Retried before anything is shown: a pop-up nobody is there to close would leave the PC unreachable
+    static bool TryStartingAgain(Exception ex)
+    {
+        if (_attempt >= StartRetries) return false;
+        AppLog.Write("ERR", "App", $"Could not start (try {_attempt + 1} of {StartRetries + 1}): {ex}");
+        try { StartAgain($" --retry {_attempt + 1}"); return true; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
     }
 
     private static AgentSettings? _running; // set once everything is up
     private static int _startedAgain;
 
     /// <summary>Starts a fresh copy, which takes over when this one has gone.</summary>
-    public static void StartAgain()
+    public static void StartAgain(string extra = "")
     {
         if (Interlocked.Exchange(ref _startedAgain, 1) != 0) return;
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!,
-            $"--tray --after {Environment.ProcessId}") { UseShellExecute = false });
+            $"--tray --after {Environment.ProcessId}{extra}") { UseShellExecute = false });
     }
 
     // A failure while running restarts the app, at most three times in ten minutes; otherwise it is shown
     static void Recover(Exception ex)
     {
         AppLog.Write("ERR", "App", ex.ToString());
+        if (!_started && TryStartingAgain(ex)) Environment.Exit(1);
         try
         {
             if (_running is { SelfRepair: true })
@@ -150,9 +177,7 @@ public partial class Program
     static void ShowFatalError(Exception ex)
     {
         AppLog.Write("ERR", "App", ex.ToString());
-        var logDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "DhurtaHost");
+        var logDir = DatabaseService.DataDirectory;
         Directory.CreateDirectory(logDir);
         var logPath = Path.Combine(logDir, "startup-error.log");
         try
@@ -162,16 +187,16 @@ public partial class Program
         }
         catch { }
 
-        // One at a time: a fault on a timer would otherwise stack a new box every second
-        if (Application.OpenForms.Cast<Form>().Any(f => f.Name == "error")) return;
-        using var shown = new Form { Name = "error", ShowInTaskbar = false, Opacity = 0, FormBorderStyle = FormBorderStyle.None, Size = new System.Drawing.Size(1, 1) };
-        shown.Show();
+        // One at a time: a fault on a timer would otherwise stack a new box every second.
+        // Nothing else is opened here, since whatever broke may break that too
+        if (Interlocked.Exchange(ref _showing, 1) != 0) return;
         MessageBox.Show(
             $"Dhurta Host {(_running is null ? "failed to start" : "hit a problem")}:{Environment.NewLine}{Environment.NewLine}{ex.Message}" +
             $"{Environment.NewLine}{Environment.NewLine}Full error log:{Environment.NewLine}{logPath}",
             "Dhurta Host — Error",
             MessageBoxButtons.OK,
             MessageBoxIcon.Error);
+        _showing = 0;
     }
 
     static IHost BuildWebHost(string[] args)
