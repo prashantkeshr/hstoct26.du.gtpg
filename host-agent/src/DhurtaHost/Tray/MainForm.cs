@@ -89,6 +89,8 @@ public sealed class MainForm : Form
     public event Action? CommandsSetupRequested;
     public event Action? CommandsOffRequested;
     public event Action? LogRequested;
+    private readonly Button _power = ActionButton("Stop remote access", Card);
+    private bool _remoteOn = true;
     private readonly Button _viewLog = ActionButton("View app log", Card);
     private readonly Label _commandsState = Text("Commands: off", 9.5f, Muted);
     private readonly Button _commandsSet = ActionButton("Allow commands from my bot…", Card);
@@ -197,12 +199,23 @@ public sealed class MainForm : Form
         linkRow.Controls.Add(_link);
         linkRow.Controls.Add(_copy);
 
+        _power.Click += (_, _) => TogglePower();
         var open = ActionButton("Open web app", Accent);
         open.Click += (_, _) => Launch(WebAppUrl);
 
-        page.Controls.AddRange([_state, _hint, linkRow, _qr, _qrHint, Heading("Status"), _account, _summary, _device, open,
+        page.Controls.AddRange([_state, _hint, _power, linkRow, _qr, _qrHint, Heading("Status"), _account, _summary, _device, open,
             Text("Closing this window keeps Dhurta Host in the tray.", 8.5f, Muted)]);
         return page;
+    }
+
+    /// <summary>Stops or starts remote access, from the button here or the tray menu.</summary>
+    public void TogglePower()
+    {
+        // Whoever is connected, the owner included, cannot turn it back on from over there
+        if (_remoteOn && _live.Rows.Count > 0
+            && !Confirm("Stop remote access? Connected devices are disconnected and cannot come back until it is started again."))
+            return;
+        OptionChanged?.Invoke(AgentOption.RemoteAccess, !_remoteOn);
     }
 
     private Control DevicesPage()
@@ -443,6 +456,9 @@ public sealed class MainForm : Form
             (Tag: $"{h.Event}\n{h.At:dd MMM yyyy HH:mm:ss}\n{h.Device}\nIP address: {h.Ip}\n\n{h.Details}", Cells: new object[] { h.At.ToString("dd MMM HH:mm"), h.Event, h.Device, h.Ip })));
 
         Set(AgentOption.RemoteAccess, s.RemoteAccess);
+        _remoteOn = s.RemoteAccess;
+        _power.Text = s.RemoteAccess ? "Stop remote access" : "Start remote access";
+        _power.BackColor = s.RemoteAccess ? Card : Accent;
         Set(AgentOption.AllowInput, s.AllowInput);
         Set(AgentOption.AllowClipboard, s.AllowClipboard);
         Set(AgentOption.StartWithWindows, s.StartWithWindows);

@@ -582,6 +582,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open Dhurta Host", null, (_, _) => ShowWindow());
         menu.Items.Add("Copy link", null, (_, _) => _form.CopyLink());
+        var power = menu.Items.Add("Stop remote access", null, (_, _) => _form.TogglePower());
+        menu.Opening += (_, _) => power.Text = _settings.RemoteAccess ? "Stop remote access" : "Start remote access";
         menu.Items.Add("Restart Dhurta Host", null, (_, _) => Restart("Restarted at the PC"));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit Dhurta Host", null, (_, _) => ExitGracefully());
