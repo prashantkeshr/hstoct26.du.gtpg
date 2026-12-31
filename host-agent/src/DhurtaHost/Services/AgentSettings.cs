@@ -65,6 +65,29 @@ public sealed class AgentSettings
         set { _secureControl = value; Save("secure_control", value); }
     }
 
+    /// <summary>Off, automatic below 20% battery, or always. Automatic unless changed.</summary>
+    public int PowerMode
+    {
+        get => int.TryParse(_db.GetConfig("power_mode"), out var mode) ? Math.Clamp(mode, 0, 2) : Saver.Automatic;
+        set => _db.SetConfig("power_mode", value.ToString());
+    }
+
+    /// <summary>Lets a connected device or Telegram restart the PC. Off until turned on.</summary>
+    public bool RemoteRestart
+    {
+        get => _db.GetConfig("remote_restart") == "1";
+        set => Save("remote_restart", value);
+    }
+
+    public bool LowData
+    {
+        get => _db.GetConfig("low_data") == "1";
+        set => Save("low_data", value);
+    }
+
+    /// <summary>Set while saving power or data: the lightest picture, whatever was chosen.</summary>
+    public volatile bool Light;
+
     /// <summary>How much of the app log is kept, in MB.</summary>
     public int LogMegabytes
     {
@@ -141,10 +164,10 @@ public sealed class AgentSettings
         set { _sendVideo = value; Save("send_video", value); }
     }
 
-    public int VideoBitrate => _quality switch { 0 => 2_500_000, 2 => 8_000_000, _ => 4_000_000 };
+    public int VideoBitrate => Light ? 700_000 : _quality switch { 0 => 2_500_000, 2 => 8_000_000, _ => 4_000_000 };
 
     /// <summary>A mode chosen on the viewing device; anything else means the quality set on the PC.</summary>
-    public (int Fps, int Jpeg, int MaxWidth, int Bitrate) Profile(string? mode) => mode switch
+    public (int Fps, int Jpeg, int MaxWidth, int Bitrate) Profile(string? mode) => (Light ? "saver" : mode) switch
     {
         "sharp" => (15, 85, 2560, 9_000_000),
         "smooth" => (30, 55, 1280, 3_500_000),
@@ -172,7 +195,7 @@ public sealed class AgentSettings
     }
 
     public (int Fps, int Jpeg, int MaxWidth) CaptureProfile =>
-        _quality switch { 0 => (24, 55, 1280), 2 => (12, 82, 2560), _ => (20, 65, 1600) };
+        Light ? (8, 40, 960) : _quality switch { 0 => (24, 55, 1280), 2 => (12, 82, 2560), _ => (20, 65, 1600) };
 
     public bool StartWithWindows
     {

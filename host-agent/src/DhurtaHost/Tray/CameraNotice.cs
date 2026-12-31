@@ -26,11 +26,14 @@ public sealed class CameraNotice : Form
     // Appears without taking the keyboard from whatever the person is doing
     protected override bool ShowWithoutActivation => true;
 
-    public void ShowFor(string who)
+    public void ShowFor(string who) => ShowText($"● Camera and microphone are on\nWatched by {who}", 0);
+
+    /// <param name="above">How many notices are already below this one.</param>
+    public void ShowText(string text, int above)
     {
-        _who.Text = $"● Camera and microphone are on\nWatched by {who}";
+        _who.Text = text;
         var area = Screen.PrimaryScreen!.WorkingArea;
-        Location = new Point(area.Right - Width - 16, area.Bottom - Height - 16);
+        Location = new Point(area.Right - Width - 16, area.Bottom - (Height + 16) * (above + 1));
         if (!Visible) Show();
     }
 }

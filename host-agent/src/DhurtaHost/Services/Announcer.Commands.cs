@@ -13,14 +13,14 @@ public sealed partial class Announcer
     private const int MostWrongCodes = 5, TooManyWrongCodes = 10;
     private static readonly TimeSpan Pause = TimeSpan.FromMinutes(15);
     private const string Help = "/status: is it running, and the link\n/qr: QR code to connect a device\n/devices: who is connected\n/history: recent activity\n"
-        + "/disconnect: end every connection\n/lock: lock Windows\n/off and /on: remote access\n/restart: restart Dhurta Host\n/end: close this unlock";
+        + "/disconnect: end every connection\n/lock: lock Windows\n/off and /on: remote access\n/restart: restart Dhurta Host\n/reboot: restart the PC\n/end: close this unlock";
 
     // Shown in the bot's menu, and as buttons under the message box
     private static readonly (string Command, string About)[] Menu =
     [
         ("status", "Is it running, and the link"), ("qr", "QR code to connect a device"), ("devices", "Who is connected"), ("history", "Recent activity"),
         ("disconnect", "End every connection"), ("lock", "Lock Windows"), ("end", "Ask for a code again"),
-        ("off", "Turn remote access off"), ("on", "Turn remote access on"), ("restart", "Restart Dhurta Host"),
+        ("off", "Turn remote access off"), ("on", "Turn remote access on"), ("restart", "Restart Dhurta Host"), ("reboot", "Restart the PC"),
     ];
     private static readonly object Buttons = new
     {
@@ -70,7 +70,7 @@ public sealed partial class Announcer
     private async Task ShowMenu()
     {
         // The number goes up when the list changes, so an older menu is replaced
-        var want = TelegramCommands ? $"{TelegramChat}|2" : "";
+        var want = TelegramCommands ? $"{TelegramChat}|3" : "";
         var shown = _db.GetConfig("telegram_menu") ?? "";
         if (want == shown || Secret("telegram_token") is not { } token) return;
         var scope = new { type = "chat", chat_id = (want.Length > 0 ? want : shown).Split('|')[0] };
@@ -136,7 +136,7 @@ public sealed partial class Announcer
                 CloseUnlock();
                 await Send("Closed. A code is needed again.");
                 return true;
-            case "/qr" or "/devices" or "/history" or "/disconnect" or "/lock" or "/off" or "/on" or "/restart":
+            case "/qr" or "/devices" or "/history" or "/disconnect" or "/lock" or "/off" or "/on" or "/restart" or "/reboot":
                 if (UtcNow < _unlockedUntil) return await Run(message, url);
                 (_waiting, _waitingUntil) = (message, UtcNow.AddMinutes(2));
                 await Send("Send the 6-digit code from your authenticator app.");

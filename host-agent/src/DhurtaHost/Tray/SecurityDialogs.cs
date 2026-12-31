@@ -240,6 +240,61 @@ internal static class SecurityDialogs
         form.ShowDialog(owner);
     }
 
+    /// <summary>Returns the choices and whether to watch, or null when closed without choosing.</summary>
+    public static GuardSettings? Guard(IWin32Window owner, GuardSettings now, IReadOnlyList<string> cameras, bool telegram)
+    {
+        var (form, page) = Window("Guard mode");
+        using var _ = form;
+        CheckBox Tick(string text, bool on) => new() { Text = text, AutoSize = true, Checked = on, ForeColor = Ink, MaximumSize = new Size(360, 0) };
+        ComboBox Choice(string[] items, int selected)
+        {
+            var box = new ComboBox { Width = 360, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Card, ForeColor = Ink, FlatStyle = FlatStyle.Flat };
+            box.Items.AddRange(items);
+            box.SelectedIndex = Math.Max(0, selected);
+            return box;
+        }
+
+        page.Controls.Add(Note("Watch these cameras for movement", Ink));
+        // With nothing chosen yet, the first camera is offered
+        var boxes = cameras.Select((name, i) => Tick(name, now.Cameras.Contains(name) || (now.Cameras.Length == 0 && i == 0))).ToList();
+        if (boxes.Count == 0) page.Controls.Add(Note("This PC has no camera.", Muted));
+        else page.Controls.AddRange([.. boxes]);
+        var noise = Tick("Listen for noise with the microphone", now.Noise);
+        string[] levels = ["low", "medium", "high"];
+        var level = Choice(["Low: only big changes", "Medium", "High: small changes too"], Array.IndexOf(levels, now.Level));
+        int[] minutes = [1, 5, 15, 30, 60];
+        var quiet = Choice([.. minutes.Select(m => m == 1 ? "At most one alert a minute" : $"At most one alert in {m} minutes")], Array.IndexOf(minutes, now.QuietMinutes));
+        int[] sizes = [50, 200, 500, 1000];
+        var size = Choice([.. sizes.Select(m => $"Keep up to {m} MB of snapshots")], Array.IndexOf(sizes, now.Megabytes));
+        var photo = Tick("Send snapshots too", now.Photo);
+        photo.Enabled = telegram;
+        var problem = Note("", Color.FromArgb(248, 113, 113));
+
+        GuardSettings Chosen(bool on) => now with
+        {
+            On = on, Cameras = cameras.Where((_, i) => boxes[i].Checked).ToArray(), Noise = noise.Checked,
+            Level = levels[level.SelectedIndex], QuietMinutes = minutes[quiet.SelectedIndex],
+            Photo = photo.Checked, Megabytes = sizes[size.SelectedIndex],
+        };
+        GuardSettings? result = null;
+        void Done(bool on) { result = Chosen(on); form.DialogResult = DialogResult.OK; }
+
+        page.Controls.AddRange([
+            noise, Note("Sensitivity", Ink), level, quiet, size, photo,
+            Note(telegram ? "Alerts go to your Telegram, which keeps a copy of any snapshot sent." : "Set up Telegram to get alerts on your phone. Without it, events are only listed.", Muted),
+            problem,
+            Button(now.On ? "Save and keep watching" : "Turn on (starts in 30 seconds)", Accent, () =>
+            {
+                if (!noise.Checked && !boxes.Any(b => b.Checked)) problem.Text = "Choose a camera or the microphone.";
+                else Done(true);
+            }),
+            Button(now.On ? "Turn Guard mode off" : "Save without turning on", Card, () => Done(false)),
+            Note("A red notice stays on this screen while it watches. Recording other people may need their consent.", Muted),
+        ]);
+        form.ShowDialog(owner);
+        return result;
+    }
+
     private static (Form, FlowLayoutPanel) Window(string title)
     {
         var form = new Form

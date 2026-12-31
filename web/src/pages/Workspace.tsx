@@ -11,6 +11,7 @@ import { createAudioPlayer, isAudioPacket, isMicPacket } from '../services/audio
 import CameraPanel, { type CameraState } from '../components/CameraPanel'
 import AppPanel from '../components/AppPanel'
 import AdminPanel from '../components/AdminPanel'
+import GuardSection, { GUARD_EMPTY, type GuardState } from '../components/GuardSection'
 import { placeFiles, uploadItems } from '../services/files'
 import { holdUpdate } from '../services/update'
 import { fromDrop, fromFiles, type Item } from '../services/folders'
@@ -74,8 +75,9 @@ export default function Workspace() {
   const [remote, setRemote] = useState({ audio: false, fileKey: '' })
   const [cameraAllowed, setCameraAllowed] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
-  const [appRemote, setAppRemote] = useState({ allowed: false, open: false, unlocked: false, problem: '' })
+  const [appRemote, setAppRemote] = useState({ allowed: false, open: false, unlocked: false, problem: '', reboot: false })
   const [admin, setAdmin] = useState({ allowed: false, open: false, unlocked: false, problem: '' })
+  const [guard, setGuard] = useState<GuardState>(GUARD_EMPTY)
   const [camera, setCamera] = useState<CameraState>({ on: false, cameras: [], current: 0, problem: '' })
   const [listening, setListening] = useState(true)
   const [cameraMode, setCameraMode] = useState(() => localStorage.getItem('dh_camera_mode') ?? 'balanced')
@@ -265,8 +267,9 @@ export default function Workspace() {
         fileKeyRef.current = msg.fileKey ?? ''
         // A new connection needs the camera password again
         setCameraAllowed(!!msg.camera)
-        setAppRemote({ allowed: !!msg.app, open: false, unlocked: false, problem: '' })
+        setAppRemote({ allowed: !!msg.app, open: false, unlocked: false, problem: '', reboot: false })
         setAdmin({ allowed: !!msg.admin, open: false, unlocked: false, problem: '' })
+        setGuard(GUARD_EMPTY)
         setCamera({ on: false, cameras: [], current: 0, problem: '' })
         micRef.current?.close()
         micRef.current = null
@@ -345,12 +348,20 @@ export default function Workspace() {
         break
 
       case ServerMessageType.App:
-        setAppRemote((a) => ({ ...a, unlocked: !!msg.unlocked, problem: '' }))
+        setAppRemote((a) => ({ ...a, unlocked: !!msg.unlocked, reboot: !!msg.reboot, problem: '' }))
         break
 
       case ServerMessageType.Admin:
         // "needed": something just typed or clicked was held back, so ask for the password
         setAdmin((a) => ({ allowed: true, open: a.open || !!msg.needed, unlocked: !!msg.unlocked, problem: '' }))
+        break
+
+      case ServerMessageType.Guard:
+        setGuard((g) => ({ ...g, settings: msg.settings ?? null, events: msg.events ?? [], problem: msg.problem ?? '', telegram: !!msg.telegram }))
+        break
+
+      case ServerMessageType.GuardPhoto:
+        setGuard((g) => ({ ...g, photo: msg.name && msg.data ? { name: msg.name, data: msg.data } : null }))
         break
 
       case ServerMessageType.Camera:
@@ -367,6 +378,10 @@ export default function Workspace() {
           setAppRemote((a) => ({ ...a, problem: msg.message ?? 'Dhurta Host could not be unlocked.' }))
           break
         }
+        if (msg.code === 'GUARD') {
+          setGuard((g) => ({ ...g, problem: msg.message ?? 'Guard mode could not be read.' }))
+          break
+        }
         if (msg.code === 'ADMIN') {
           setAdmin((a) => ({ ...a, problem: msg.message ?? 'Admin control could not be unlocked.' }))
           break
@@ -381,6 +396,17 @@ export default function Workspace() {
           soundForRecordingRef.current = false
           setSound(false)
           showToast(msg.message ?? 'Sound is off on the PC.')
+          break
+        }
+        if (msg.code === 'SAVER') {
+          // The PC sends no sound while it saves, so stop asking for it
+          if (audioRef.current && !soundForRecordingRef.current && msg.message?.includes('sound is off')) {
+            signalingRef.current?.send({ type: 'Audio', down: false })
+            audioRef.current.close()
+            audioRef.current = null
+            setSound(false)
+          }
+          showToast(msg.message ?? 'The PC changed its picture quality.')
           break
         }
         if (msg.code === 'FILES_COPIED') {
@@ -736,7 +762,12 @@ export default function Workspace() {
         mode={cameraMode} onMode={changeCameraMode}
         onListen={() => { micRef.current?.setAudible(!listening); setListening(!listening) }}
         onStop={stopCamera}
-        onClose={() => { if (camera.on) stopCamera(); setCameraOpen(false) }} />}
+        onClose={() => { if (camera.on) stopCamera(); setCameraOpen(false) }}
+        guard={<GuardSection state={guard} cameras={camera.cameras}
+          onRefresh={() => send({ type: 'Guard', button: 'get' })}
+          onSave={(settings) => send({ type: 'Guard', button: 'set', text: JSON.stringify(settings) })}
+          onPhoto={(name) => send({ type: 'Guard', button: 'photo', text: name })}
+          onHidePhoto={() => setGuard((g) => ({ ...g, photo: null }))} />} />}
       {admin.open && state === 'streaming' && <AdminPanel unlocked={admin.unlocked} problem={admin.problem}
         onUnlock={(password) => { setAdmin((a) => ({ ...a, problem: '' })); send({ type: 'Admin', text: password }) }}
         onLock={() => send({ type: 'Admin', button: 'lock' })}
@@ -745,6 +776,8 @@ export default function Workspace() {
         onUnlock={(password) => { setAppRemote((a) => ({ ...a, problem: '' })); send({ type: 'App', text: password }) }}
         onLock={() => send({ type: 'App', button: 'lock' })}
         onRestart={() => { send({ type: 'App', button: 'restart' }); showToast('Restarting Dhurta Host on the PC') }}
+        canReboot={appRemote.reboot}
+        onReboot={() => { send({ type: 'App', button: 'reboot' }); showToast('The PC restarts in 20 seconds') }}
         onClose={() => setAppRemote((a) => ({ ...a, open: false }))} />}
       {recordMenu && state === 'streaming' && (
         <div className="absolute top-24 left-1/2 -translate-x-1/2 z-30 card !p-2 w-64 space-y-1" role="menu" aria-label="Record">

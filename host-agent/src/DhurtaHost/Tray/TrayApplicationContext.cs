@@ -25,6 +25,10 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly Announcer _announcer;
     private readonly AppAccess _appAccess;
     private readonly AdminAccess _adminAccess;
+    private readonly GuardService _guard;
+    private CameraNotice? _guardNotice;
+    private bool _savingPower;
+    private string _saving = "";
     private Watchdog? _watchdog;
     private LogWindow? _logWindow;
     private readonly RateLimiterService _limiter;
@@ -65,6 +69,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _announcer = services.GetRequiredService<Announcer>();
         _appAccess = services.GetRequiredService<AppAccess>();
         _adminAccess = services.GetRequiredService<AdminAccess>();
+        _guard = services.GetRequiredService<GuardService>();
         var port = services.GetRequiredService<IConfiguration>().GetValue("Port", 8765);
         _limiter = services.GetRequiredService<RateLimiterService>();
         Application.AddMessageFilter(new RemoteInputBlocker());
@@ -212,6 +217,30 @@ public sealed class TrayApplicationContext : ApplicationContext
         _watchdog = StartWatchdog(port);
         _form.CameraOffRequested += () => { _cameraAccess.TurnOff(); Record("Camera sharing turned off"); Refresh(); };
         _sessions.CameraViewersChanged += watchers => _form.BeginInvoke(() => ShowCameraNotice(watchers));
+        _guard.Noticed += (what, photo) => _ = _announcer.Guard(what, photo);
+        _form.GuardRequested += () =>
+        {
+            if (SecurityDialogs.Guard(_form, _guard.Settings, CameraService.Cameras(), _announcer.TelegramOn) is not { } chosen) return;
+            var was = _guard.On;
+            // Opening cameras takes a few seconds; the window stays responsive meanwhile
+            _ = Task.Run(() => _guard.Apply(chosen, TimeSpan.FromSeconds(30))).ContinueWith(_ => _form.BeginInvoke(() =>
+            {
+                if (was != chosen.On) Record(chosen.On ? "Guard mode turned on" : "Guard mode turned off");
+                Refresh();
+            }));
+        };
+        _form.GuardFolderRequested += () =>
+        {
+            Directory.CreateDirectory(GuardService.Folder);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(GuardService.Folder) { UseShellExecute = true });
+        };
+        _form.RebootRequested += () => Reboot(new ClientInfo("", "This PC"));
+        _form.SignInOptionsRequested += () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:signinoptions") { UseShellExecute = true });
+        _sessions.RebootRequested += who => _form.BeginInvoke(() => Reboot(who));
+        PcRestart.StartAfterRestart();
+        _form.PowerModeChanged += mode => { _settings.PowerMode = mode; Refresh(); };
+        // Carries on after a restart
+        if (_guard.On) _ = Task.Run(() => _guard.Start(TimeSpan.FromSeconds(30)));
         _form.ForgetDevicesRequested += () => { _security.ForgetAll(); Record("Trusted devices forgotten"); Refresh(); };
         _form.TwoFactorRequested += () =>
         {
@@ -296,6 +325,52 @@ public sealed class TrayApplicationContext : ApplicationContext
         var who = string.Join(", ", watchers.Select(w => w.Device));
         if (!_cameraNotice.Visible) _tray.ShowBalloonTip(5000, "Camera and microphone are on", $"Watched by {who}", ToolTipIcon.None);
         _cameraNotice.ShowFor(who);
+    }
+
+    private void Reboot(ClientInfo who)
+    {
+        _accessLog.Add("Restarting the PC", who);
+        if (!PcRestart.Run()) _tray.ShowBalloonTip(6000, "Dhurta Host", "Windows did not accept the restart.", ToolTipIcon.Error);
+    }
+
+    // What would stop a restarted PC from being reachable
+    private string RestartNote()
+    {
+        if (!_settings.RemoteRestart) return "";
+        var missing = new List<string>();
+        if (!_settings.StartWithWindows) missing.Add("Turn on \"Start with Windows\".");
+        if (!(_settings.SecureControl && SecureService.Installed)) missing.Add("Turn on lock screen control under Security, to unlock from another device.");
+        if (PcRestart.SignBackInBlocked()) missing.Add("In Windows sign-in options, turn on \"Use my sign-in info to automatically finish setting up\".");
+        return string.Join("\n", missing);
+    }
+
+    // Low battery, or the owner's choice: spend less power and data
+    private void Conserve()
+    {
+        var status = SystemInformation.PowerStatus;
+        int? battery = status.BatteryChargeStatus.HasFlag(BatteryChargeStatus.NoSystemBattery) || status.BatteryLifePercent > 1
+            ? null : (int)Math.Round(status.BatteryLifePercent * 100);
+        var power = Saver.Power(_settings.PowerMode, status.PowerLineStatus != PowerLineStatus.Offline, battery, _savingPower);
+        var data = _settings.LowData;
+        if (power != _savingPower)
+        {
+            _savingPower = power;
+            Record(power ? $"Low power mode on{(battery is { } left ? $" (battery {left}%)" : "")}" : "Low power mode off");
+        }
+        _sessions.SetSaving(power, data);
+        _saving = power && data ? "Saving power and data now." : power ? "Saving power now." : data ? "Saving data now." : "";
+    }
+
+    private void ShowGuardNotice(bool on)
+    {
+        if (!on) { _guardNotice?.Hide(); return; }
+        if (_guardNotice is null)
+        {
+            _guardNotice = new CameraNotice();
+            _guardNotice.StopRequested += () => _ = Task.Run(_guard.TurnOff).ContinueWith(_ => _form.BeginInvoke(() => { Record("Guard mode turned off"); Refresh(); }));
+        }
+        var above = _cameraNotice is { Visible: true } ? 1 : 0;
+        _guardNotice.ShowText("● Guard mode is on\nWatching for movement and noise", above);
     }
 
     private void Record(string what) => _accessLog.Add(what, new ClientInfo("", "This PC"));
@@ -462,7 +537,11 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void Refresh()
     {
         if (_settings.CheckUpdates && DateTime.UtcNow >= _nextCheck) _ = CheckForUpdate(asked: false);
-        PowerKeeper.Set(_settings.RemoteAccess && _settings.KeepAwake);
+        Conserve();
+        var guarding = _guard.On;
+        // A sleeping PC cannot watch anything
+        PowerKeeper.Set(guarding || (_settings.RemoteAccess && _settings.KeepAwake));
+        ShowGuardNotice(guarding);
 
         // Once an owner exists it stays, so stop querying the database
         if (!_hasOwner) _hasOwner = _db.HasOwner();
@@ -488,7 +567,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.CheckUpdates, _updateStatus,
             _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode, _settings.SendVideo,
             _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked || _appAccess.Locked || _adminAccess.Locked,
-            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem, _appAccess.IsOn, _settings.SelfRepair, _announcer.TelegramCommands, _settings.ReopenIfClosed, _adminAccess.IsOn));
+            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem, _appAccess.IsOn, _settings.SelfRepair, _announcer.TelegramCommands, _settings.ReopenIfClosed, _adminAccess.IsOn, guarding, _guard.Problem, _settings.PowerMode, _settings.LowData, _saving,
+            _settings.RemoteRestart, RestartNote()));
 
         var live = _sessions.Connections.Select(c => c.Id).ToHashSet();
         foreach (var (id, chat) in _chats)
@@ -514,6 +594,15 @@ public sealed class TrayApplicationContext : ApplicationContext
             case AgentOption.NotifyOnConnect: _settings.NotifyOnConnect = value; break;
             case AgentOption.RecordHistory: _settings.RecordHistory = value; break;
             case AgentOption.KeepAwake: _settings.KeepAwake = value; break;
+            case AgentOption.LowData: _settings.LowData = value; break;
+            case AgentOption.RemoteRestart:
+                if (value && !_form.Confirm("Allow restarting this PC from your devices and Telegram?\n\n"
+                    + "A restart closes everything, and unsaved work is lost. Afterwards nobody is there to accept a connection, so connect once from your device and choose to trust it first.\n\n"
+                    + "\"Start with Windows\" will be turned on.")) break;
+                _settings.RemoteRestart = value;
+                if (value) _settings.StartWithWindows = true;
+                Record(value ? "Restarting the PC remotely allowed" : "Restarting the PC remotely turned off");
+                break;
             case AgentOption.AllowAudio: _settings.AllowAudio = value; break;
             case AgentOption.AllowFiles: _settings.AllowFiles = value; break;
             case AgentOption.SendVideo: _settings.SendVideo = value; break;
@@ -559,6 +648,10 @@ public sealed class TrayApplicationContext : ApplicationContext
                 foreach (var c in live) _sessions.Disconnect(c.Id);
                 Refresh();
                 return $"Ended {live.Count} connection(s). Those devices must sign in again.";
+            case "/reboot":
+                if (!_settings.RemoteRestart) return "Restarting the PC is turned off. Allow it in Dhurta Host on the PC, under Settings.";
+                Reboot(new ClientInfo("", "Telegram"));
+                return $"Restarting the PC in {PcRestart.Delay} seconds. The new link follows when it is back, at the lock screen.";
             case "/lock":
                 return LockWorkStation() ? "Windows is locked." : "Windows could not be locked.";
             case "/off":

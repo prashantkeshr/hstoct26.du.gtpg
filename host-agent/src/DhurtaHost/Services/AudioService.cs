@@ -20,6 +20,9 @@ public class AudioService : IDisposable
 
     public AudioService(ILogger<AudioService> log) => _log = log;
 
+    /// <summary>While set, nothing is passed on.</summary>
+    public volatile bool Paused;
+
     protected virtual WasapiCapture Open() => new WasapiLoopbackCapture();
     protected virtual ReadOnlySpan<byte> Tag => "AUD1"u8;
 
@@ -118,7 +121,7 @@ public class AudioService : IDisposable
             }
             listeners = _listeners;
         }
-        if (packet is not null) listeners?.Invoke(packet);
+        if (packet is not null && !Paused) listeners?.Invoke(packet);
     }
 
     public void Dispose()

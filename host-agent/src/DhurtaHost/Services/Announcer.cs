@@ -158,12 +158,36 @@ public sealed partial class Announcer : IDisposable
     private void Note(string evt, ClientInfo client)
     {
         if (!TelegramOn || !TelegramAlerts) return;
+        if (client.Device == "Guard") return; // Guard mode sends its own message
         var from = client.Ip.Length > 0 ? $" ({client.Device}, {client.Ip})" : $" ({client.Device})";
         _lines.Enqueue($"{DateTime.Now:dd MMM HH:mm}  {evt}{from}");
         while (_lines.Count > MostWaiting) _lines.TryDequeue(out _);
     }
 
     /// <summary>Sends whatever is due. Anything that fails is tried again on a later turn.</summary>
+    /// <summary>Something Guard mode noticed: told at once, with the picture if the owner chose that.</summary>
+    public async Task Guard(string what, byte[]? jpeg)
+    {
+        if (!TelegramOn || Secret("telegram_token") is not { } token) return;
+        var text = $"{Environment.MachineName}: {what}  ({DateTime.Now:dd MMM HH:mm:ss})";
+        try
+        {
+            if (jpeg is null) { await Send(text); return; }
+            using var picture = new ByteArrayContent(jpeg);
+            picture.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+            using var form = new MultipartFormDataContent
+            {
+                { new StringContent(TelegramChat), "chat_id" },
+                { new StringContent("true"), "protect_content" },
+                { new StringContent(text), "caption" },
+                { picture, "photo", "guard.jpg" },
+            };
+            using var response = await _http.PostAsync($"{TelegramBase}/bot{token}/sendPhoto", form);
+            if (!response.IsSuccessStatusCode) await Send(text + "\nThe picture could not be sent.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { AppLog.Write("WARN", "Messages", "Could not send a Guard alert."); }
+    }
+
     public async Task Tick()
     {
         if (!await _busy.WaitAsync(0)) return;

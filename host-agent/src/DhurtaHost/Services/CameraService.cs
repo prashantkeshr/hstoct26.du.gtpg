@@ -5,8 +5,8 @@ using Vortice.MediaFoundation;
 namespace DhurtaHost.Services;
 
 /// <summary>
-/// Reads one camera and raises small JPEG packets: "CAM1", then the picture. The camera is
-/// open only while somebody is watching.
+/// Reads cameras and raises small JPEG packets: "CAM1", then the picture. A camera is open
+/// only while somebody is watching it: a connected device, or Guard mode.
 /// </summary>
 public sealed class CameraService : IDisposable
 {
@@ -16,21 +16,29 @@ public sealed class CameraService : IDisposable
     {
         "fast" => new(480, 15, 45),
         "sharp" => new(960, 10, 80),
+        "guard" => new(640, 3, 60), // only looked at twice a second
         _ => new(640, 12, 60),
     };
     private readonly object _lock = new();
     private readonly ILogger<CameraService> _log;
-    private Action<byte[]>? _listeners;
-    private Run? _run;
+    private readonly Dictionary<int, Run> _runs = [];
 
-    private sealed class Run { public volatile bool Stop; public int Camera; public volatile Quality Quality = Pick(null); public Thread? Thread; }
+    private sealed class Run { public volatile bool Stop; public int Camera; public volatile Quality Quality = Pick(null); public Thread? Thread; public Action<byte[]>? Listeners; }
 
     public CameraService(ILogger<CameraService> log) => _log = log;
 
+    /// <summary>Set while saving: fewer, smaller pictures, without reopening the camera.</summary>
+    public volatile bool SavePower, SaveData;
+
+    private Quality Spend(Quality asked)
+    {
+        var guardOnly = asked.Rate <= 3;
+        if (guardOnly) return SavePower ? asked with { Rate = 1 } : asked;
+        return SavePower || SaveData ? new(Math.Min(asked.Width, 480), Math.Min(asked.Rate, 8), 45) : asked;
+    }
+
     // The camera is asked for a picture near the size that will be sent, not its largest
     private static int CaptureWidth(Quality quality) => quality.Width > 640 ? 1280 : 640;
-
-    public int Current { get { lock (_lock) return _run?.Camera ?? 0; } }
 
     public static IReadOnlyList<string> Cameras()
     {
@@ -44,26 +52,32 @@ public sealed class CameraService : IDisposable
         return MediaFactory.MFEnumVideoDeviceSources();
     }
 
-    /// <summary>Starts watching, or moves everyone to another camera. Returns what went wrong, or null.</summary>
+    /// <summary>Starts watching a camera, or moves this watcher to it. Returns what went wrong, or null.</summary>
     public string? Watch(Action<byte[]> listener, int camera, string? quality = null)
     {
         lock (_lock)
         {
-            if (_run is null || _run.Camera != camera || _run.Stop || CaptureWidth(_run.Quality) != CaptureWidth(Pick(quality)))
+            foreach (var other in _runs.Values.Where(r => r.Camera != camera).ToList()) Leave(other, listener);
+
+            _runs.TryGetValue(camera, out var run);
+            var alive = run is { Stop: false };
+            // Guard mode takes a camera that is already open as it finds it
+            var keep = alive && (quality == "guard" || CaptureWidth(run!.Quality) == CaptureWidth(Pick(quality)));
+            if (!keep)
             {
                 // The camera must be free before it can be opened again at another size
-                if (_run is not null) { _run.Stop = true; _run.Thread?.Join(3000); }
-                var run = new Run { Camera = camera, Quality = Pick(quality) };
+                if (run is not null) { run.Stop = true; run.Thread?.Join(3000); _runs.Remove(camera); }
+                var next = new Run { Camera = camera, Quality = Pick(quality), Listeners = run?.Listeners };
                 var ready = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                run.Thread = new Thread(() => Capture(run, ready)) { IsBackground = true, Name = "camera" };
-                run.Thread.Start();
+                next.Thread = new Thread(() => Capture(next, ready)) { IsBackground = true, Name = "camera" };
+                next.Thread.Start();
                 var problem = ready.Task.Wait(8000) ? ready.Task.Result : "The camera did not answer.";
-                if (problem is not null) { run.Stop = true; _run = null; return problem; }
-                _run = run;
+                if (problem is not null) { next.Stop = true; return problem; }
+                _runs[camera] = run = next;
             }
-            _run!.Quality = Pick(quality); // a change of mode does not reopen the camera
-            _listeners -= listener;
-            _listeners += listener;
+            if (quality != "guard") run!.Quality = Pick(quality); // a change of mode does not reopen the camera
+            run!.Listeners -= listener;
+            run.Listeners += listener;
             return null;
         }
     }
@@ -71,10 +85,16 @@ public sealed class CameraService : IDisposable
     public void Unwatch(Action<byte[]> listener)
     {
         lock (_lock)
-        {
-            _listeners -= listener;
-            if (_listeners is null && _run is not null) { _run.Stop = true; _run = null; }
-        }
+            foreach (var run in _runs.Values.ToList()) Leave(run, listener);
+    }
+
+    private void Leave(Run run, Action<byte[]> listener)
+    {
+        run.Listeners -= listener;
+        if (run.Listeners is not null) return;
+        run.Stop = true;
+        run.Thread?.Join(3000);
+        _runs.Remove(run.Camera);
     }
 
     private void Capture(Run run, TaskCompletionSource<string?> ready)
@@ -115,14 +135,14 @@ public sealed class CameraService : IDisposable
                 using var sample = reader.ReadSample(SourceReaderIndex.FirstVideoStream, SourceReaderControlFlag.None, out _, out var flags, out _);
                 if ((flags & (SourceReaderFlag.Error | SourceReaderFlag.EndOfStream)) != 0) break;
                 if (sample is null || Environment.TickCount64 < next) continue;
-                var quality = run.Quality;
+                var quality = Spend(run.Quality);
                 // Counting from the last due time keeps the asked rate; a slow camera just starts afresh
                 next = Math.Max(next + 1000 / quality.Rate, Environment.TickCount64);
 
                 var packet = Encode(sample, width, height, stride, quality);
                 ready.TrySetResult(null);
                 // Read without the lock: whoever holds it may be waiting for this thread to end
-                var listeners = run.Stop ? null : Volatile.Read(ref _listeners);
+                var listeners = run.Stop ? null : Volatile.Read(ref run.Listeners);
                 listeners?.Invoke(packet);
             }
         }
@@ -192,9 +212,8 @@ public sealed class CameraService : IDisposable
     {
         lock (_lock)
         {
-            if (_run is not null) _run.Stop = true;
-            _run = null;
-            _listeners = null;
+            foreach (var run in _runs.Values) run.Stop = true;
+            _runs.Clear();
         }
     }
 }

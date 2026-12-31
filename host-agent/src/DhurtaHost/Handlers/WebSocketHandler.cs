@@ -42,6 +42,7 @@ public sealed class WebSocketHandler
     private readonly Announcer _announcer;
     private readonly AppAccess _appAccess;
     private readonly AdminAccess _adminAccess;
+    private readonly GuardService _guard;
     // Connections that have entered the admin password, and when each was last asked for it
     private readonly ConcurrentDictionary<WebSocket, bool> _admins = new();
     private readonly ConcurrentDictionary<WebSocket, long> _asked = new();
@@ -51,6 +52,7 @@ public sealed class WebSocketHandler
     /// <summary>Raised when a device is let into Dhurta Host itself, and when it asks for a restart.</summary>
     public event Action<ClientInfo>? AppUnlocked;
     public event Action? RestartRequested;
+    public event Action<ClientInfo>? RebootRequested;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<WebSocket, CameraFeed> _feeds = new();
     private readonly SemaphoreSlim _asking = new(1, 1);
     private int _waiting;
@@ -62,6 +64,22 @@ public sealed class WebSocketHandler
     private WebSocket? _modeOwner;
 
     // The screen is captured once for everyone, so the latest choice applies to all viewers
+    private const string SaverNotice = "The PC is saving power or data: smaller picture, and PC sound is off.";
+
+    /// <summary>Starts or ends saving for everyone connected, and tells them.</summary>
+    public void SetSaving(bool power, bool data)
+    {
+        var light = power || data;
+        _camera.SavePower = power;
+        _camera.SaveData = data;
+        if (_settings.Light == light) return;
+        _settings.Light = light;
+        _audio.Paused = light;
+        ApplyMode(null, null);
+        var notice = ServerMessage.Error("SAVER", light ? SaverNotice : "The PC is back to its usual picture quality.");
+        foreach (var box in _outboxes.Values) box.Signal(notice);
+    }
+
     private void ApplyMode(WebSocket? chooser, string? mode)
     {
         var profile = _settings.Profile(mode);
@@ -95,7 +113,7 @@ public sealed class WebSocketHandler
         AuthService auth, DatabaseService db, RateLimiterService limiter,
         ScreenCaptureService capture, InputService input,
         ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, AudioService audio,
-        CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess, Announcer announcer, AppAccess appAccess, AdminAccess adminAccess,
+        CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess, Announcer announcer, AppAccess appAccess, AdminAccess adminAccess, GuardService guard,
         FileTransferService files, SecurityService security, EncryptionKey key, ILogger<WebSocketHandler> log)
     {
         capture.AreaChanged += TellScreenSize;
@@ -117,6 +135,7 @@ public sealed class WebSocketHandler
         _appAccess = appAccess;
         appAccess.Changed += LockApp;
         _adminAccess = adminAccess;
+        _guard = guard;
         adminAccess.Changed += LockAdmin;
         cameraAccess.Changed += StopCamera;
         _files = files;
@@ -314,6 +333,7 @@ public sealed class WebSocketHandler
                 app: !viewOnly && channel is not null && _appAccess.IsOn && _settings.AllowInput,
                 admin: !viewOnly && channel is not null && _adminAccess.IsOn && _settings.SecureControl && _settings.AllowInput), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h, ScreenCaptureService.ScreenCount, _capture.SelectedScreen), ct);
+            if (_settings.Light) await SendTextAsync(ws, ServerMessage.Error("SAVER", SaverNotice), ct);
 
             var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now, client.Details);
             _connected[connectionId] = (ws, sessionId, info);
@@ -458,6 +478,35 @@ public sealed class WebSocketHandler
         if (started) _accessLog.Add("Camera and microphone watched", Who(feed));
         CameraViewersChanged?.Invoke(Watchers());
         await SendTextAsync(ws, ServerMessage.Camera(true, cameras, index), ct);
+    }
+
+    // Behind the camera password: only a connection that has just given it may look or change
+    private async Task HandleGuardAsync(WebSocket ws, ClientMessage msg, CancellationToken ct)
+    {
+        if (!_feeds.TryGetValue(ws, out var feed) || !feed.Unlocked || !Channels.TryGetValue(ws, out _))
+        {
+            await SendTextAsync(ws, ServerMessage.Error("GUARD", "Turn the camera on with its password first."), ct);
+            return;
+        }
+        if (msg.Button == "photo")
+        {
+            if (_guard.Photo(msg.Text ?? "") is { } picture)
+                await SendTextAsync(ws, ServerMessage.GuardPhoto(msg.Text!, Convert.ToBase64String(picture)), ct);
+            return;
+        }
+        if (msg.Button == "set")
+        {
+            GuardSettings? wanted = null;
+            try { wanted = System.Text.Json.JsonSerializer.Deserialize<GuardSettings>(msg.Text ?? "", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)); }
+            catch (System.Text.Json.JsonException) { }
+            if (wanted is null) return;
+            var was = _guard.On;
+            // The size limit is chosen at the PC only
+            wanted = wanted with { Megabytes = _guard.Settings.Megabytes };
+            await Task.Run(() => _guard.Apply(wanted, TimeSpan.FromSeconds(5)), ct);
+            if (was != _guard.On) _accessLog.Add(_guard.On ? "Guard mode turned on from a connected device" : "Guard mode turned off from a connected device", Who(feed));
+        }
+        await SendTextAsync(ws, ServerMessage.Guard(_guard.Settings, CameraService.Cameras(), _guard.Events(), _guard.Problem, _announcer.TelegramOn), ct);
     }
 
     private ClientInfo Who(CameraFeed feed)
@@ -613,7 +662,9 @@ public sealed class WebSocketHandler
                 {
                     // Down = start listening. Removing first avoids subscribing twice
                     _audio.Unsubscribe(listener);
-                    if (clientMsg.Down && !(_settings.AllowAudio && _audio.Subscribe(listener)))
+                    if (clientMsg.Down && _settings.Light)
+                        await SendTextAsync(ws, ServerMessage.Error("AUDIO_OFF", "PC sound is off while the PC saves power or data."), ct);
+                    else if (clientMsg.Down && !(_settings.AllowAudio && _audio.Subscribe(listener)))
                         await SendTextAsync(ws, ServerMessage.Error("AUDIO_OFF", _settings.AllowAudio
                             ? "The PC has no sound device to capture."
                             : "Turn on 'Share PC sound' in Dhurta Host on your PC."), ct);
@@ -729,6 +780,10 @@ public sealed class WebSocketHandler
                 }
                 break;
 
+            case ClientMessageType.Guard:
+                await HandleGuardAsync(ws, msg, ct);
+                break;
+
             case ClientMessageType.Admin:
                 await HandleAdminAsync(ws, msg, viewOnly, ct);
                 break;
@@ -823,7 +878,8 @@ public sealed class WebSocketHandler
 
         var refusal = viewOnly || !_settings.AllowInput ? "This connection can only watch."
             : !Channels.TryGetValue(ws, out _) ? "This needs an encrypted connection. Open the PC's copied link or scan its code."
-            : msg.Button == "restart" ? (_owners.ContainsKey(ws) ? null : "Enter the Dhurta Host password first.")
+            : msg.Button == "reboot" && !_settings.RemoteRestart ? "Restarting the PC is turned off on it."
+            : msg.Button is "restart" or "reboot" ? (_owners.ContainsKey(ws) ? null : "Enter the Dhurta Host password first.")
             : _appAccess.Check(msg.Text);
         if (refusal is not null)
         {
@@ -837,10 +893,16 @@ public sealed class WebSocketHandler
             RestartRequested?.Invoke();
             return;
         }
+        if (msg.Button == "reboot")
+        {
+            _accessLog.Add("PC restart asked from a connected device", who);
+            RebootRequested?.Invoke(who);
+            return;
+        }
         _owners[ws] = true;
         _accessLog.Add("Dhurta Host unlocked from a connected device", who);
         AppUnlocked?.Invoke(who);
-        await SendTextAsync(ws, ServerMessage.App(true), ct);
+        await SendTextAsync(ws, ServerMessage.App(true, _settings.RemoteRestart), ct);
     }
 
     private void LockApp()

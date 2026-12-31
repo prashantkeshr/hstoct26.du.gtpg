@@ -52,6 +52,8 @@ export const ServerMessageType = {
   Camera: 'Camera',
   App: 'App',
   Admin: 'Admin',
+  Guard: 'Guard',
+  GuardPhoto: 'GuardPhoto',
   ClipboardText: 'ClipboardText',
   Pong: 'Pong',
   Error: 'Error',
@@ -91,6 +93,13 @@ export interface ServerMessage {
   app?: boolean
   admin?: boolean
   needed?: boolean
+  reboot?: boolean
+  // Guard mode
+  settings?: import('../components/GuardSection').GuardSettings
+  events?: import('../components/GuardSection').GuardEvent[]
+  problem?: string
+  telegram?: boolean
+  name?: string
   unlocked?: boolean
   // AuthFail
   reason?: string

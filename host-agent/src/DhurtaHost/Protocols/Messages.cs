@@ -15,7 +15,7 @@ public enum ClientMessageType
     Ping, Disconnect,
     TextInput, FrameAck, Audio,
     Chat, SelectScreen, Recording, Mode,
-    Hello, Typing, Camera, CameraAck, App, Admin
+    Hello, Typing, Camera, CameraAck, App, Admin, Guard
 }
 
 public sealed class ClientMessage
@@ -68,7 +68,7 @@ public enum ServerMessageType
     ClipboardText,
     Pong, Error,
     Waiting,                // the person at the PC has not answered yet
-    Chat, Hello, Typing, Camera, App, Admin
+    Chat, Hello, Typing, Camera, App, Admin, Guard, GuardPhoto
 }
 
 public static class ServerMessage
@@ -100,11 +100,17 @@ public static class ServerMessage
     public static string Camera(bool on, IReadOnlyList<string>? cameras = null, int current = 0) =>
         Serialize(new { type = ServerMessageType.Camera, on, cameras, current, paced = true });
 
-    public static string App(bool unlocked) =>
-        Serialize(new { type = ServerMessageType.App, unlocked });
+    public static string App(bool unlocked, bool reboot = false) =>
+        Serialize(new { type = ServerMessageType.App, unlocked, reboot });
 
     public static string Admin(bool unlocked, bool needed = false) =>
         Serialize(new { type = ServerMessageType.Admin, unlocked, needed });
+
+    public static string Guard(Services.GuardSettings settings, IReadOnlyList<string> cameras, IReadOnlyList<Services.GuardEvent> events, string problem, bool telegram) =>
+        Serialize(new { type = ServerMessageType.Guard, settings, cameras, events, problem, telegram });
+
+    public static string GuardPhoto(string name, string data) =>
+        Serialize(new { type = ServerMessageType.GuardPhoto, name, data });
 
     public static string Typing() =>
         Serialize(new { type = ServerMessageType.Typing });

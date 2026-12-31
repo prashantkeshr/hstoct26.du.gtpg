@@ -14,9 +14,11 @@ public sealed record AgentStatus(
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
     bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode, bool SendVideo,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl, bool CameraOn, bool SignInPaused, bool CameraPaused,
-    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "", bool AppAccessOn = false, bool SelfRepair = true, bool TelegramCommands = false, bool ReopenIfClosed = true, bool AdminOn = false);
+    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "", bool AppAccessOn = false, bool SelfRepair = true, bool TelegramCommands = false, bool ReopenIfClosed = true, bool AdminOn = false, bool GuardOn = false, string GuardProblem = "",
+    int PowerMode = 1, bool LowData = false, string Saving = "",
+    bool RemoteRestart = false, string RestartNote = "");
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption, FindLink, TelegramAlerts, SelfRepair, ReopenIfClosed }
+public enum AgentOption { LowData, RemoteRestart, RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption, FindLink, TelegramAlerts, SelfRepair, ReopenIfClosed }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
@@ -79,11 +81,24 @@ public sealed class MainForm : Form
     public event Action? AppPasswordRequested;
     public event Action? AdminPasswordRequested;
     public event Action? AdminOffRequested;
+    public event Action? GuardRequested;
+    public event Action<int>? PowerModeChanged;
+    public event Action? RebootRequested;
+    public event Action? SignInOptionsRequested;
+    public event Action? GuardFolderRequested;
     public event Action? AppAccessOffRequested;
     public event Action? RestartRequested;
     private readonly Label _adminState = Text("Off", 9.5f, Muted);
     private readonly Button _adminSet = ActionButton("Set an admin password…", Card);
     private readonly Button _adminOff = ActionButton("Remove the admin password", Card);
+    private readonly Label _guardState = Text("Off", 9.5f, Muted);
+    private readonly Button _guardSet = ActionButton("Set up Guard mode…", Card);
+    private readonly Button _guardFolder = ActionButton("Open saved snapshots", Card);
+    private readonly ComboBox _powerMode = Choice("Low power: off", "Low power: auto under 20%", "Low power: always on");
+    private readonly Label _savingState = Text("", 9.5f, Good);
+    private readonly Label _restartNote = Text("", 9.5f, Color.FromArgb(250, 204, 21));
+    private readonly Button _signInOptions = ActionButton("Open Windows sign-in options", Card);
+    private readonly Button _reboot = Careful(ActionButton("Restart this PC now", Card));
     private readonly Label _appState = Text("Off", 9.5f, Muted);
     private readonly Button _appSet = ActionButton("Set a Dhurta Host password…", Card);
     private readonly Button _appOff = ActionButton("Turn remote use off", Card);
@@ -327,6 +342,8 @@ public sealed class MainForm : Form
         };
         _password.Click += (_, _) => ChangePasswordRequested?.Invoke();
         _appSet.Click += (_, _) => AppPasswordRequested?.Invoke();
+        _guardSet.Click += (_, _) => GuardRequested?.Invoke();
+        _guardFolder.Click += (_, _) => GuardFolderRequested?.Invoke();
         _adminSet.Click += (_, _) => AdminPasswordRequested?.Invoke();
         _adminOff.Click += (_, _) => AdminOffRequested?.Invoke();
         _appOff.Click += (_, _) => AppAccessOffRequested?.Invoke();
@@ -358,6 +375,8 @@ public sealed class MainForm : Form
             Text("With its own password, a connected device can click and type in this window: every setting, including passwords and protections. Off = this window ignores remote clicks.", 8.5f, Muted),
             Heading("Camera and microphone"), _cameraState, _cameraSet, _cameraOff,
             Text("With its own password, a connected device can see and hear around this PC. A red notice stays on screen while it does.", 8.5f, Muted),
+            Heading("Guard mode"), _guardState, _guardSet, _guardFolder,
+            Text("While you are away, watches the cameras and microphone you choose and tells you about movement or noise. With the camera password, a connected device can turn it on or off too.", 8.5f, Muted),
             Heading("Lock screen and admin prompts"), _secureState, _secure,
             Text("Lets a connected device see and type on the lock screen and admin prompts. It adds a helper with full system rights, so a harmful program already on this PC could use it to approve admin prompts.", 8.5f, Muted),
             Heading("Admin password"), _adminState, _adminSet, _adminOff,
@@ -375,6 +394,12 @@ public sealed class MainForm : Form
     {
         var page = Page();
         _quality.SelectedIndexChanged += (_, _) => { if (!_applying) QualityChanged?.Invoke(_quality.SelectedIndex); };
+        _powerMode.SelectedIndexChanged += (_, _) => { if (!_applying) PowerModeChanged?.Invoke(_powerMode.SelectedIndex); };
+        _signInOptions.Click += (_, _) => SignInOptionsRequested?.Invoke();
+        _reboot.Click += (_, _) =>
+        {
+            if (Confirm("Restart this PC now? Unsaved work will be lost.")) RebootRequested?.Invoke();
+        };
         _retention.SelectedIndexChanged += (_, _) =>
         {
             if (!_applying) RetentionChanged?.Invoke(RetentionChoices[_retention.SelectedIndex]);
@@ -399,6 +424,10 @@ public sealed class MainForm : Form
             Option(AgentOption.SelfRepair, "Restart on its own if it stops working"),
             Option(AgentOption.ReopenIfClosed, "Open again if it is closed or killed"),
             Text("Checked every 2 minutes; choosing Exit still closes it. A restart makes a new link.", 8.5f, Muted),
+            Heading("Restarting this PC"),
+            Option(AgentOption.RemoteRestart, "Allow my devices and Telegram to restart this PC"),
+            Text("Windows signs you back in and locks the screen at once, so Dhurta Host starts behind the lock and sends its new link. This does not work after a power cut or a full shut down.", 8.5f, Muted),
+            _restartNote, _signInOptions, _reboot,
             Heading("Access"),
             Option(AgentOption.RemoteAccess, "Remote access over the internet"),
             Option(AgentOption.AllowInput, "Allow mouse and keyboard control (off = view only)"),
@@ -406,6 +435,9 @@ public sealed class MainForm : Form
             Option(AgentOption.AllowAudio, "Share PC sound (what you hear, not the microphone)"),
             Heading("Picture quality"), _quality,
             Option(AgentOption.SendVideo, "Send the picture as video (uses much less data)"),
+            Heading("Battery and data"), _savingState, _powerMode,
+            Option(AgentOption.LowData, "Low data mode"),
+            Text("Both send a smaller, slower picture and camera, and turn PC sound off. Low power mode also checks for movement less often.", 8.5f, Muted),
             Heading("Privacy"),
             Option(AgentOption.NotifyOnConnect, "Notify me when a device connects"),
             Option(AgentOption.RecordHistory, "Record connection history"),
@@ -520,6 +552,8 @@ public sealed class MainForm : Form
         _appState.ForeColor = s.AppAccessOn ? Good : Muted;
         _appSet.Text = s.AppAccessOn ? "Change the Dhurta Host password…" : "Set a Dhurta Host password…";
         _appOff.Visible = s.AppAccessOn;
+        _guardState.Text = !s.GuardOn ? "Off" : s.GuardProblem.Length > 0 ? $"On. {s.GuardProblem}" : "On: watching";
+        _guardState.ForeColor = s.GuardOn ? Good : Muted;
         _adminState.Text = s.AdminOn ? "On: asked for on each connection" : "Off: any device with control can use admin windows";
         _adminState.ForeColor = s.AdminOn ? Good : Muted;
         _adminSet.Text = s.AdminOn ? "Change the admin password…" : "Set an admin password…";
@@ -551,6 +585,14 @@ public sealed class MainForm : Form
         Fill(_shared, ref _sharedShown, s.Shared.Select(f =>
             (Tag: f.Id, Cells: new object[] { f.Name, f.Size < 1024 * 1024 ? $"{f.Size / 1024.0:0} KB" : $"{f.Size / 1048576.0:0.0} MB" })));
         if (!_quality.DroppedDown) _quality.SelectedIndex = s.Quality;
+        Set(AgentOption.LowData, s.LowData);
+        Set(AgentOption.RemoteRestart, s.RemoteRestart);
+        _restartNote.Text = s.RestartNote;
+        _restartNote.Visible = s.RestartNote.Length > 0;
+        _signInOptions.Visible = _reboot.Visible = s.RemoteRestart;
+        if (!_powerMode.DroppedDown) _powerMode.SelectedIndex = s.PowerMode;
+        _savingState.Text = s.Saving;
+        _savingState.Visible = s.Saving.Length > 0;
         if (!_retention.DroppedDown) _retention.SelectedIndex = Math.Max(0, Array.IndexOf(RetentionChoices, s.HistoryDays));
         _applying = false;
     }

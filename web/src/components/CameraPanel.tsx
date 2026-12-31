@@ -36,6 +36,7 @@ const ICONS = {
   end: 'M3 15.5v-2.3c0-1 .6-1.8 1.5-2.2a18 18 0 0 1 15 0c.9.4 1.5 1.2 1.5 2.2v2.3l-4.5 1v-3.2a14 14 0 0 0-9 0v3.2L3 15.5Z',
   video: 'M3 6h12v12H3V6ZM15 10l6-3v10l-6-3',
   close: 'M6 6l12 12M18 6 6 18',
+  guard: 'M12 3 4 6v6c0 5 4 8 8 9 4-1 8-4 8-9V6l-8-3Z',
 }
 
 const Icon = ({ name }: { name: keyof typeof ICONS }) => (
@@ -62,10 +63,12 @@ type Props = {
   onListen: () => void
   onStop: () => void
   onClose: () => void
+  guard: ReactNode
 }
 
 /** The camera beside the PC, with its microphone. Asks for the separate camera password first. */
-export default function CameraPanel({ state, canvas, listening, mode, onMode, onStart, onSwitch, onListen, onStop, onClose }: Props) {
+export default function CameraPanel({ state, canvas, listening, mode, onMode, onStart, onSwitch, onListen, onStop, onClose, guard }: Props) {
+  const [guarding, setGuarding] = useState(false)
   const [password, setPassword] = useState('')
   const [width, setWidth] = useState(() => Math.max(NARROWEST, Number(localStorage.getItem(WIDTH)) || SMALL))
   const sizing = useRef<{ x: number; y: number; width: number } | null>(null)
@@ -203,6 +206,7 @@ export default function CameraPanel({ state, canvas, listening, mode, onMode, on
             <span className="text-[10px] font-bold leading-none">{now.short}</span></CallButton>}
           {!big && <CallButton label={width > 400 ? 'Small screen' : 'Large screen'} onClick={() => resize(width > 400 ? SMALL : LARGE)}><Icon name={width > 400 ? 'smaller' : 'larger'} /></CallButton>}
           <CallButton label={big ? 'Exit full screen' : 'Full screen'} onClick={toggleFull}><Icon name={big ? 'unfull' : 'full'} /></CallButton>
+          {!big && <CallButton label="Guard mode" tone={guarding ? 'active' : 'plain'} onClick={() => setGuarding((g) => !g)}><Icon name="guard" /></CallButton>}
           <CallButton label="End camera and microphone" tone="end" onClick={onStop}><Icon name="end" /></CallButton>
         </div>
       ) : (
@@ -216,6 +220,8 @@ export default function CameraPanel({ state, canvas, listening, mode, onMode, on
           <p className="text-[11px] text-zinc-500">The PC shows a notice while you watch.</p>
         </form>
       )}
+
+      {state.on && !big && guarding && guard}
 
       {state.on && !big && (
         <button type="button" className={`absolute !mt-0 bottom-0 h-5 w-5 grid place-items-center text-zinc-500 hover:text-white touch-none select-none cursor-ew-resize ${rightHandle ? 'right-0' : 'left-0 -scale-x-100'}`}

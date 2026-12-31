@@ -57,6 +57,8 @@ public partial class Program
             + (Environment.GetEnvironmentVariable("DHURTA_DATA_DIR") is null ? "" : "-test"), out bool isNewInstance);
         if (!isNewInstance)
         {
+            // A second start in the background (Windows and "Start with Windows" both doing it) stays quiet
+            if (args.Contains("--tray")) return;
             if (EventWaitHandle.TryOpenExisting(ShowSignalName, out var running))
             {
                 running.Set();
@@ -223,6 +225,7 @@ public partial class Program
         builder.Services.AddSingleton<CameraAccess>();
         builder.Services.AddSingleton<AppAccess>();
         builder.Services.AddSingleton<AdminAccess>();
+        builder.Services.AddSingleton<GuardService>();
         builder.Services.AddSingleton<Announcer>();
         builder.Services.AddSingleton<ScreenRecorder>();
         builder.Services.AddSingleton<FileTransferService>();
