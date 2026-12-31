@@ -75,6 +75,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
   Flags: uninsdeletevalue; Tasks: startup
 
 [UninstallRun]
+; Removes the task that reopens the app, before the app is taken away
+Filename: "{sys}\schtasks.exe"; Parameters: "/delete /tn ""Dhurta Host keep open"" /f"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveKeepOpen"
 ; Removes the lock screen helper, if it was turned on
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--remove-service"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHelper"
 
@@ -105,6 +107,8 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Code: Integer;
 begin
   Result := '';
+  // So the app is not reopened while its files are being replaced
+  DeleteFile(ExpandConstant('{userappdata}\DhurtaHost\keep-open.txt'));
   if HelperInstalled then
   begin
     Exec(ExpandConstant('{sys}\sc.exe'), 'stop DhurtaHostSecure', '', SW_HIDE, ewWaitUntilTerminated, Code);

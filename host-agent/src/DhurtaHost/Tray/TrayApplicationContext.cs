@@ -79,6 +79,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _tray.BalloonTipClicked += (_, _) => ShowWindow();
 
         _form.OptionChanged += OnOptionChanged;
+        _form.ExitRequested += ExitGracefully;
         _form.FormClosing += (_, e) =>
         {
             if (_exiting || e.CloseReason != CloseReason.UserClosing) return;
@@ -246,6 +247,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         Refresh();
 
         if (!startHidden) ShowWindow();
+
+        KeepOpen.Running();
+        Microsoft.Win32.SystemEvents.SessionEnding += (_, _) => KeepOpen.Closed();
+        var reopen = _settings.ReopenIfClosed;
+        _ = Task.Run(() => KeepOpen.Apply(reopen));
     }
 
     // Installing or removing the helper needs administrator rights, so Windows asks first
@@ -472,7 +478,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.CheckUpdates, _updateStatus,
             _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode, _settings.SendVideo,
             _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked || _appAccess.Locked,
-            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem, _appAccess.IsOn, _settings.SelfRepair, _announcer.TelegramCommands));
+            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem, _appAccess.IsOn, _settings.SelfRepair, _announcer.TelegramCommands, _settings.ReopenIfClosed));
 
         var live = _sessions.Connections.Select(c => c.Id).ToHashSet();
         foreach (var (id, chat) in _chats)
@@ -513,6 +519,10 @@ public sealed class TrayApplicationContext : ApplicationContext
                 break;
             case AgentOption.TelegramAlerts: _announcer.TelegramAlerts = value; break;
             case AgentOption.SelfRepair: _settings.SelfRepair = value; break;
+            case AgentOption.ReopenIfClosed:
+                _settings.ReopenIfClosed = value;
+                _ = Task.Run(() => KeepOpen.Apply(value));
+                break;
             case AgentOption.AskBeforeConnect:
                 _settings.AskBeforeConnect = value;
                 Record(value ? "Approval turned on" : "Approval turned off");
@@ -593,6 +603,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private void ExitGracefully()
     {
         _exiting = true;
+        KeepOpen.Closed();
         _watchdog?.Dispose();
         // An unfinished video file cannot be played
         _recorder.Stop();

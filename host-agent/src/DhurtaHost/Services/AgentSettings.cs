@@ -72,6 +72,13 @@ public sealed class AgentSettings
         set => _db.SetConfig("log_mb", value.ToString());
     }
 
+    /// <summary>Open again if killed or crashed. On unless turned off.</summary>
+    public bool ReopenIfClosed
+    {
+        get => _db.GetConfig("reopen") != "0";
+        set => Save("reopen", value);
+    }
+
     /// <summary>Restart on its own after a failure. On unless turned off.</summary>
     public bool SelfRepair
     {

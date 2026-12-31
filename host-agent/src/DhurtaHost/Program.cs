@@ -17,6 +17,7 @@ public partial class Program
         // The parts with higher rights run before anything of the normal app is loaded
         switch (args.FirstOrDefault())
         {
+            case "--keep-alive": KeepOpen.Check("Global\\DhurtaHostSingleInstance"); return;
             case "--service": SecureService.Run(); return;
             case "--helper":
                 new SecureHelper(SecureHelper.PipeName, Environment.ProcessPath!, asSystem: true).Run(CancellationToken.None);
@@ -63,6 +64,8 @@ public partial class Program
 
         try
         {
+            // A copy that fails while starting must not be opened over and over
+            KeepOpen.Closed();
             var cts = new CancellationTokenSource();
 
             var host = BuildWebHost(args.Where(a => a != "--tray").ToArray());

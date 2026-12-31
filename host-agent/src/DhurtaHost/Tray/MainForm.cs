@@ -14,9 +14,9 @@ public sealed record AgentStatus(
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
     bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode, bool SendVideo,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl, bool CameraOn, bool SignInPaused, bool CameraPaused,
-    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "", bool AppAccessOn = false, bool SelfRepair = true, bool TelegramCommands = false);
+    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "", bool AppAccessOn = false, bool SelfRepair = true, bool TelegramCommands = false, bool ReopenIfClosed = true);
 
-public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption, FindLink, TelegramAlerts, SelfRepair }
+public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption, FindLink, TelegramAlerts, SelfRepair, ReopenIfClosed }
 
 /// <summary>Main window. It only displays an AgentStatus and reports user choices.</summary>
 public sealed class MainForm : Form
@@ -89,6 +89,7 @@ public sealed class MainForm : Form
     public event Action? CommandsSetupRequested;
     public event Action? CommandsOffRequested;
     public event Action? LogRequested;
+    public event Action? ExitRequested;
     private readonly Button _power = ActionButton("Stop remote access", Card);
     private bool _remoteOn = true;
     private readonly Button _viewLog = ActionButton("View app log", Card);
@@ -200,10 +201,15 @@ public sealed class MainForm : Form
         linkRow.Controls.Add(_copy);
 
         _power.Click += (_, _) => TogglePower();
+        var exit = ActionButton("Exit Dhurta Host", Card);
+        exit.Click += (_, _) =>
+        {
+            if (Confirm("Exit Dhurta Host? Nobody can connect until it is opened again.")) ExitRequested?.Invoke();
+        };
         var open = ActionButton("Open web app", Accent);
         open.Click += (_, _) => Launch(WebAppUrl);
 
-        page.Controls.AddRange([_state, _hint, _power, linkRow, _qr, _qrHint, Heading("Status"), _account, _summary, _device, open,
+        page.Controls.AddRange([_state, _hint, _power, linkRow, _qr, _qrHint, Heading("Status"), _account, _summary, _device, open, exit,
             Text("Closing this window keeps Dhurta Host in the tray.", 8.5f, Muted)]);
         return page;
     }
@@ -397,6 +403,8 @@ public sealed class MainForm : Form
             Text("Uses more battery. Closing the lid or pressing the power button still sleeps the PC.", 8.5f, Muted),
             Option(AgentOption.StartWithWindows, "Start with Windows"),
             Option(AgentOption.SelfRepair, "Restart on its own if it stops working"),
+            Option(AgentOption.ReopenIfClosed, "Open again if it is closed or killed"),
+            Text("Checked every 2 minutes. Choosing Exit still closes it.", 8.5f, Muted),
             Text("A new link is made when this happens, as after any restart.", 8.5f, Muted),
             _restart,
         ]);
@@ -484,6 +492,7 @@ public sealed class MainForm : Form
         _telegramOff.Visible = s.TelegramOn;
         _sendProblem.Text = s.SendProblem;
         Set(AgentOption.SelfRepair, s.SelfRepair);
+        Set(AgentOption.ReopenIfClosed, s.ReopenIfClosed);
         _appState.Text = s.AppAccessOn ? "On, with its own password" : "Off";
         _appState.ForeColor = s.AppAccessOn ? Good : Muted;
         _appSet.Text = s.AppAccessOn ? "Change the Dhurta Host password…" : "Set a Dhurta Host password…";
