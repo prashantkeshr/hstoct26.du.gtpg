@@ -10,6 +10,7 @@ import FilesPanel from '../components/FilesPanel'
 import { createAudioPlayer, isAudioPacket, isMicPacket } from '../services/audioPlayer'
 import CameraPanel, { type CameraState } from '../components/CameraPanel'
 import AppPanel from '../components/AppPanel'
+import AdminPanel from '../components/AdminPanel'
 import { placeFiles, uploadItems } from '../services/files'
 import { holdUpdate } from '../services/update'
 import { fromDrop, fromFiles, type Item } from '../services/folders'
@@ -74,6 +75,7 @@ export default function Workspace() {
   const [cameraAllowed, setCameraAllowed] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
   const [appRemote, setAppRemote] = useState({ allowed: false, open: false, unlocked: false, problem: '' })
+  const [admin, setAdmin] = useState({ allowed: false, open: false, unlocked: false, problem: '' })
   const [camera, setCamera] = useState<CameraState>({ on: false, cameras: [], current: 0, problem: '' })
   const [listening, setListening] = useState(true)
   const [cameraMode, setCameraMode] = useState(() => localStorage.getItem('dh_camera_mode') ?? 'balanced')
@@ -264,6 +266,7 @@ export default function Workspace() {
         // A new connection needs the camera password again
         setCameraAllowed(!!msg.camera)
         setAppRemote({ allowed: !!msg.app, open: false, unlocked: false, problem: '' })
+        setAdmin({ allowed: !!msg.admin, open: false, unlocked: false, problem: '' })
         setCamera({ on: false, cameras: [], current: 0, problem: '' })
         micRef.current?.close()
         micRef.current = null
@@ -345,6 +348,11 @@ export default function Workspace() {
         setAppRemote((a) => ({ ...a, unlocked: !!msg.unlocked, problem: '' }))
         break
 
+      case ServerMessageType.Admin:
+        // "needed": something just typed or clicked was held back, so ask for the password
+        setAdmin((a) => ({ allowed: true, open: a.open || !!msg.needed, unlocked: !!msg.unlocked, problem: '' }))
+        break
+
       case ServerMessageType.Camera:
         cameraPacedRef.current = !!msg.paced
         setCamera({ on: !!msg.on, cameras: msg.cameras ?? [], current: msg.current ?? 0, problem: '', paced: !!msg.paced })
@@ -357,6 +365,10 @@ export default function Workspace() {
       case ServerMessageType.Error:
         if (msg.code === 'APP') {
           setAppRemote((a) => ({ ...a, problem: msg.message ?? 'Dhurta Host could not be unlocked.' }))
+          break
+        }
+        if (msg.code === 'ADMIN') {
+          setAdmin((a) => ({ ...a, problem: msg.message ?? 'Admin control could not be unlocked.' }))
           break
         }
         if (msg.code === 'CAMERA') {
@@ -725,6 +737,10 @@ export default function Workspace() {
         onListen={() => { micRef.current?.setAudible(!listening); setListening(!listening) }}
         onStop={stopCamera}
         onClose={() => { if (camera.on) stopCamera(); setCameraOpen(false) }} />}
+      {admin.open && state === 'streaming' && <AdminPanel unlocked={admin.unlocked} problem={admin.problem}
+        onUnlock={(password) => { setAdmin((a) => ({ ...a, problem: '' })); send({ type: 'Admin', text: password }) }}
+        onLock={() => send({ type: 'Admin', button: 'lock' })}
+        onClose={() => setAdmin((a) => ({ ...a, open: false }))} />}
       {appRemote.open && state === 'streaming' && <AppPanel unlocked={appRemote.unlocked} problem={appRemote.problem}
         onUnlock={(password) => { setAppRemote((a) => ({ ...a, problem: '' })); send({ type: 'App', text: password }) }}
         onLock={() => send({ type: 'App', button: 'lock' })}
@@ -820,6 +836,8 @@ export default function Workspace() {
                 {recording && <button type="button" className={toolButton} onClick={pauseRecording}>{recording.paused ? 'Resume' : 'Pause'}</button>}
                 {cameraAllowed && <button type="button" className={`${toolButton} ${camera.on ? '!text-red-400' : ''}`} aria-pressed={cameraOpen}
                   onClick={() => { if (cameraOpen && camera.on) stopCamera(); setCameraOpen((o) => !o) }}>Camera</button>}
+                {admin.allowed && <button type="button" className={toolButton} aria-pressed={admin.open}
+                  onClick={() => setAdmin((a) => ({ ...a, open: !a.open }))}>{admin.unlocked ? 'Admin on' : 'Admin'}</button>}
                 {appRemote.allowed && <button type="button" className={toolButton} aria-pressed={appRemote.open}
                   onClick={() => setAppRemote((a) => ({ ...a, open: !a.open }))}>PC app</button>}
                 <button type="button" className={toolButton} title="Save a picture of the screen to this device"

@@ -60,7 +60,7 @@ public static class FileEndpoints
         // Puts just-sent files where the user dropped or pasted them
         group.MapPost("/place", async (FileTransferService files, AgentSettings settings,
             DropTargetService targets, ClipboardService clipboard, InputService input, ScreenCaptureService capture,
-            HttpContext ctx) =>
+            AdminAccess admin, HttpContext ctx) =>
         {
             if (Allowed(files, settings, ctx) is not { } grant) return Denied(settings);
             PlaceRequest? req;
@@ -93,15 +93,20 @@ public static class FileEndpoints
                 if (!settings.AllowClipboard) return Reply(grant, "placed", new { where = "downloads" });
 
                 await clipboard.SetFilesAsync(names.Select(n => grant.Received[n]).ToList());
+                // This request cannot say who entered the admin password, so it never uses the helper
+                InputService.NoHelper = admin.IsOn;
                 if (drop)
                 {
                     input.MouseMove(x, y);
                     input.MouseButton("left", true);
                     input.MouseButton("left", false);
+                    InputService.NoHelper = false;
                     await Task.Delay(150);
+                    InputService.NoHelper = admin.IsOn;
                 }
                 foreach (var (code, down) in new[] { ("ControlLeft", true), ("KeyV", true), ("KeyV", false), ("ControlLeft", false) })
                     input.KeyEvent(null, code, down);
+                InputService.NoHelper = false;
                 return Reply(grant, "placed", new { where = "app" });
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.ExternalException)

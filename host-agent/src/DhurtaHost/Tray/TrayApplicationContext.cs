@@ -24,6 +24,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly CameraAccess _cameraAccess;
     private readonly Announcer _announcer;
     private readonly AppAccess _appAccess;
+    private readonly AdminAccess _adminAccess;
     private Watchdog? _watchdog;
     private LogWindow? _logWindow;
     private readonly RateLimiterService _limiter;
@@ -63,6 +64,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _cameraAccess = services.GetRequiredService<CameraAccess>();
         _announcer = services.GetRequiredService<Announcer>();
         _appAccess = services.GetRequiredService<AppAccess>();
+        _adminAccess = services.GetRequiredService<AdminAccess>();
         var port = services.GetRequiredService<IConfiguration>().GetValue("Port", 8765);
         _limiter = services.GetRequiredService<RateLimiterService>();
         Application.AddMessageFilter(new RemoteInputBlocker());
@@ -155,7 +157,15 @@ public sealed class TrayApplicationContext : ApplicationContext
                 Record("Camera password set");
             Refresh();
         };
-        _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); _appAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
+        _form.AdminPasswordRequested += () =>
+        {
+            var owner = _db.GetOwner();
+            if (SecurityDialogs.AdminPassword(_form, password => owner is not null && _auth.VerifyPassword(password, owner.PasswordHash), _adminAccess.Set))
+                Record("Admin password set");
+            Refresh();
+        };
+        _form.AdminOffRequested += () => { _adminAccess.TurnOff(); Record("Admin password removed"); Refresh(); };
+        _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); _appAccess.Unlock(); _adminAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
         _form.TelegramSetupRequested += () =>
         {
             _announcer.Paused = true;
@@ -477,8 +487,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             _settings.AskBeforeConnect, _security.TwoFactorOn, _security.Trusted.Count,
             _settings.CheckUpdates, _updateStatus,
             _newer is null ? "Check for updates" : $"Download and install {_newer.Version}", _updateBusy, _security.SetupCode, _settings.SendVideo,
-            _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked || _appAccess.Locked,
-            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem, _appAccess.IsOn, _settings.SelfRepair, _announcer.TelegramCommands, _settings.ReopenIfClosed));
+            _sessions.Connections, _accessLog.Recent(), _key.Text, _settings.RequireEncryption, _settings.SecureControl && SecureService.Installed, _cameraAccess.IsOn, _limiter.Blocking, _cameraAccess.Locked || _appAccess.Locked || _adminAccess.Locked,
+            _announcer.FindLink, _announcer.TelegramOn, _announcer.TelegramAlerts, _announcer.Problem, _appAccess.IsOn, _settings.SelfRepair, _announcer.TelegramCommands, _settings.ReopenIfClosed, _adminAccess.IsOn));
 
         var live = _sessions.Connections.Select(c => c.Id).ToHashSet();
         foreach (var (id, chat) in _chats)

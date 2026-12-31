@@ -41,6 +41,10 @@ public sealed class WebSocketHandler
     private readonly CameraAccess _cameraAccess;
     private readonly Announcer _announcer;
     private readonly AppAccess _appAccess;
+    private readonly AdminAccess _adminAccess;
+    // Connections that have entered the admin password, and when each was last asked for it
+    private readonly ConcurrentDictionary<WebSocket, bool> _admins = new();
+    private readonly ConcurrentDictionary<WebSocket, long> _asked = new();
     // Connections that gave the Dhurta Host password
     private readonly System.Collections.Concurrent.ConcurrentDictionary<WebSocket, bool> _owners = new();
 
@@ -91,7 +95,7 @@ public sealed class WebSocketHandler
         AuthService auth, DatabaseService db, RateLimiterService limiter,
         ScreenCaptureService capture, InputService input,
         ClipboardService clipboard, AgentSettings settings, AccessLog accessLog, AudioService audio,
-        CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess, Announcer announcer, AppAccess appAccess,
+        CameraService camera, MicrophoneService microphone, CameraAccess cameraAccess, Announcer announcer, AppAccess appAccess, AdminAccess adminAccess,
         FileTransferService files, SecurityService security, EncryptionKey key, ILogger<WebSocketHandler> log)
     {
         capture.AreaChanged += TellScreenSize;
@@ -112,6 +116,8 @@ public sealed class WebSocketHandler
         _announcer = announcer;
         _appAccess = appAccess;
         appAccess.Changed += LockApp;
+        _adminAccess = adminAccess;
+        adminAccess.Changed += LockAdmin;
         cameraAccess.Changed += StopCamera;
         _files = files;
         _log = log;
@@ -305,7 +311,8 @@ public sealed class WebSocketHandler
                 fileKey = viewOnly ? null : _files.Grant(client, channel?.FileKey), viewOnly, newTrust,
                 camera: !viewOnly && channel is not null && _cameraAccess.IsOn,
                 find: channel is not null ? _announcer.PublicKey : null,
-                app: !viewOnly && channel is not null && _appAccess.IsOn && _settings.AllowInput), ct);
+                app: !viewOnly && channel is not null && _appAccess.IsOn && _settings.AllowInput,
+                admin: !viewOnly && channel is not null && _adminAccess.IsOn && _settings.SecureControl && _settings.AllowInput), ct);
             await SendTextAsync(ws, ServerMessage.ScreenInfo(w, h, ScreenCaptureService.ScreenCount, _capture.SelectedScreen), ct);
 
             var info = new LiveConnection(connectionId, client.Device, client.Ip, DateTime.Now, client.Details);
@@ -383,6 +390,8 @@ public sealed class WebSocketHandler
             ReleaseHeld(ws);
             _outboxes.TryRemove(connectionId, out _);
             _owners.TryRemove(ws, out _);
+            _admins.TryRemove(ws, out _);
+            _asked.TryRemove(ws, out _);
             _videos.TryRemove(ws, out _);
             // A mode belongs to the viewer who chose it
             if (_modeOwner == ws) ApplyMode(null, null);
@@ -668,7 +677,7 @@ public sealed class WebSocketHandler
 
             case ClientMessageType.MouseButton:
                 Hold(ws, "mouse:" + (msg.Button ?? "left"), msg.Down);
-                As(ws, () => _input.MouseButton(msg.Button ?? "left", msg.Down));
+                if (As(ws, () => _input.MouseButton(msg.Button ?? "left", msg.Down)) && msg.Down) await AskForAdmin(ws, ct);
                 break;
 
             case ClientMessageType.MouseScroll:
@@ -677,7 +686,7 @@ public sealed class WebSocketHandler
 
             case ClientMessageType.KeyDown:
                 Hold(ws, "key:" + (msg.Code ?? msg.Key), true);
-                As(ws, () => _input.KeyEvent(msg.Key, msg.Code, down: true));
+                if (As(ws, () => _input.KeyEvent(msg.Key, msg.Code, down: true))) await AskForAdmin(ws, ct);
                 break;
 
             case ClientMessageType.KeyUp:
@@ -686,7 +695,7 @@ public sealed class WebSocketHandler
                 break;
 
             case ClientMessageType.TextInput:
-                if (!string.IsNullOrEmpty(msg.Text)) As(ws, () => _input.TypeText(msg.Text));
+                if (!string.IsNullOrEmpty(msg.Text) && As(ws, () => _input.TypeText(msg.Text))) await AskForAdmin(ws, ct);
                 break;
 
             // Clipboard can be locked by another app; that must not end the session
@@ -718,6 +727,10 @@ public sealed class WebSocketHandler
                     try { await _clipboard.SetTextAsync(msg.Text); }
                     catch (Exception ex) { _log.LogWarning(ex, "Clipboard write failed"); }
                 }
+                break;
+
+            case ClientMessageType.Admin:
+                await HandleAdminAsync(ws, msg, viewOnly, ct);
                 break;
 
             default:
@@ -753,11 +766,53 @@ public sealed class WebSocketHandler
             }
     }
 
-    private void As(WebSocket ws, Action input)
+    /// <returns>True when part of it was held back for want of the admin password.</returns>
+    private bool As(WebSocket ws, Action input)
     {
         InputService.OwnerInput = _owners.ContainsKey(ws);
-        try { input(); }
-        finally { InputService.OwnerInput = false; }
+        InputService.NoHelper = _adminAccess.IsOn && !_admins.ContainsKey(ws);
+        InputService.Refused = false;
+        try
+        {
+            input();
+            return InputService.Refused;
+        }
+        finally { InputService.OwnerInput = InputService.NoHelper = false; }
+    }
+
+    // Once every few seconds, not for every key
+    private async Task AskForAdmin(WebSocket ws, CancellationToken ct)
+    {
+        var now = Environment.TickCount64;
+        if (_asked.TryGetValue(ws, out var last) && now - last < 5000) return;
+        _asked[ws] = now;
+        await SendTextAsync(ws, ServerMessage.Admin(false, needed: true), ct);
+    }
+
+    private async Task HandleAdminAsync(WebSocket ws, ClientMessage msg, bool viewOnly, CancellationToken ct)
+    {
+        if (msg.Button == "lock") { _admins.TryRemove(ws, out _); await SendTextAsync(ws, ServerMessage.Admin(false), ct); return; }
+        if (_connected.Values.FirstOrDefault(c => c.Socket == ws).Info is not { } connection) return;
+        var who = new ClientInfo(connection.Ip, connection.Device);
+
+        var refusal = viewOnly || !_settings.AllowInput ? "This connection can only watch."
+            : !Channels.TryGetValue(ws, out _) ? "This needs an encrypted connection. Open the PC's copied link or scan its code."
+            : _adminAccess.Check(msg.Text);
+        if (refusal is not null)
+        {
+            if (refusal.StartsWith("Wrong")) _accessLog.Add("Wrong admin password", who);
+            await SendTextAsync(ws, ServerMessage.Error("ADMIN", refusal), ct);
+            return;
+        }
+        _admins[ws] = true;
+        _accessLog.Add("Admin windows unlocked from a connected device", who);
+        await SendTextAsync(ws, ServerMessage.Admin(true), ct);
+    }
+
+    private void LockAdmin()
+    {
+        _admins.Clear();
+        foreach (var box in _outboxes.Values) box.Signal(ServerMessage.Admin(false));
     }
 
     private async Task HandleAppAsync(WebSocket ws, ClientMessage msg, bool viewOnly, CancellationToken ct)

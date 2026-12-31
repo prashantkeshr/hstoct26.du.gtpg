@@ -34,6 +34,10 @@ public sealed class InputService
     public static readonly IntPtr OwnerTag = 0x44485553;
     /// <summary>Set around one input call, on the calling thread only.</summary>
     [ThreadStatic] public static bool OwnerInput;
+    /// <summary>Set the same way: the admin password has not been entered, so the helper is not used.</summary>
+    [ThreadStatic] public static bool NoHelper;
+    /// <summary>Set when something needed the helper and was not allowed it.</summary>
+    [ThreadStatic] public static bool Refused;
 
     private readonly ScreenCaptureService _capture;
     private readonly ILogger<InputService> _log;
@@ -174,7 +178,12 @@ public sealed class InputService
         if (input.type == INPUT_MOUSE) input.mi.dwExtraInfo = tag;
         else input.ki.dwExtraInfo = tag;
         // Where Windows would ignore us, the helper does it, if the owner turned that on
-        if (_secure is { Enabled: true } && (DhurtaHost.Secure.SecureDesktop.Blocked || _secure.ElevatedInFront()) && _secure.Send(input)) return;
+        if (_secure is { Enabled: true } && (DhurtaHost.Secure.SecureDesktop.Blocked || _secure.ElevatedInFront()))
+        {
+            // Without the password it is sent the ordinary way, and Windows drops what it guards
+            if (NoHelper) Refused = true;
+            else if (_secure.Send(input)) return;
+        }
         INPUT[] inputs = [input];
         NativeMethods.SendInput(1, inputs, Marshal.SizeOf<INPUT>());
     }

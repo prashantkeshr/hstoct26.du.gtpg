@@ -14,7 +14,7 @@ public sealed record AgentStatus(
     bool AskBeforeConnect, bool TwoFactor, int TrustedDevices,
     bool CheckUpdates, string UpdateStatus, string UpdateAction, bool UpdateBusy, string SetupCode, bool SendVideo,
     IReadOnlyList<LiveConnection> Connections, IReadOnlyList<AccessEntry> History, string LinkKey, bool RequireEncryption, bool SecureControl, bool CameraOn, bool SignInPaused, bool CameraPaused,
-    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "", bool AppAccessOn = false, bool SelfRepair = true, bool TelegramCommands = false, bool ReopenIfClosed = true);
+    bool FindLink = false, bool TelegramOn = false, bool TelegramAlerts = false, string SendProblem = "", bool AppAccessOn = false, bool SelfRepair = true, bool TelegramCommands = false, bool ReopenIfClosed = true, bool AdminOn = false);
 
 public enum AgentOption { RemoteAccess, AllowInput, AllowClipboard, StartWithWindows, NotifyOnConnect, RecordHistory, KeepAwake, AllowAudio, AllowFiles, AskBeforeConnect, CheckUpdates, SendVideo, RequireEncryption, FindLink, TelegramAlerts, SelfRepair, ReopenIfClosed }
 
@@ -77,8 +77,13 @@ public sealed class MainForm : Form
     public event Action? CameraPasswordRequested;
     public event Action? CameraOffRequested;
     public event Action? AppPasswordRequested;
+    public event Action? AdminPasswordRequested;
+    public event Action? AdminOffRequested;
     public event Action? AppAccessOffRequested;
     public event Action? RestartRequested;
+    private readonly Label _adminState = Text("Off", 9.5f, Muted);
+    private readonly Button _adminSet = ActionButton("Set an admin password…", Card);
+    private readonly Button _adminOff = ActionButton("Remove the admin password", Card);
     private readonly Label _appState = Text("Off", 9.5f, Muted);
     private readonly Button _appSet = ActionButton("Set a Dhurta Host password…", Card);
     private readonly Button _appOff = ActionButton("Turn remote use off", Card);
@@ -322,6 +327,8 @@ public sealed class MainForm : Form
         };
         _password.Click += (_, _) => ChangePasswordRequested?.Invoke();
         _appSet.Click += (_, _) => AppPasswordRequested?.Invoke();
+        _adminSet.Click += (_, _) => AdminPasswordRequested?.Invoke();
+        _adminOff.Click += (_, _) => AdminOffRequested?.Invoke();
         _appOff.Click += (_, _) => AppAccessOffRequested?.Invoke();
         _clearPauses.Click += (_, _) => ClearPausesRequested?.Invoke();
         _cameraSet.Click += (_, _) => CameraPasswordRequested?.Invoke();
@@ -353,6 +360,8 @@ public sealed class MainForm : Form
             Text("With its own password, a connected device can see and hear around this PC. A red notice stays on screen while it does.", 8.5f, Muted),
             Heading("Lock screen and admin prompts"), _secureState, _secure,
             Text("Lets a connected device see and type on the lock screen and admin prompts. It adds a helper with full system rights, so a harmful program already on this PC could use it to approve admin prompts.", 8.5f, Muted),
+            Heading("Admin password"), _adminState, _adminSet, _adminOff,
+            Text("Optional, with lock screen control on. A connected device must enter it to click or type in admin programs, admin prompts and the lock screen. It can still see them.", 8.5f, Muted),
             _trustedState, _forget,
             Heading("Two-step sign-in"), _twoFactorState, _twoFactor,
             Text("Adds a code from your phone to the password. Access keys are not asked for it, so guard them like passwords.", 8.5f, Muted),
@@ -511,6 +520,10 @@ public sealed class MainForm : Form
         _appState.ForeColor = s.AppAccessOn ? Good : Muted;
         _appSet.Text = s.AppAccessOn ? "Change the Dhurta Host password…" : "Set a Dhurta Host password…";
         _appOff.Visible = s.AppAccessOn;
+        _adminState.Text = s.AdminOn ? "On: asked for on each connection" : "Off: any device with control can use admin windows";
+        _adminState.ForeColor = s.AdminOn ? Good : Muted;
+        _adminSet.Text = s.AdminOn ? "Change the admin password…" : "Set an admin password…";
+        _adminOff.Visible = s.AdminOn;
         _cameraState.Text = s.CameraOn ? "On, with its own password" : "Off";
         _cameraState.ForeColor = s.CameraOn ? Good : Muted;
         _cameraSet.Text = s.CameraOn ? "Change the camera password…" : "Set a camera password…";

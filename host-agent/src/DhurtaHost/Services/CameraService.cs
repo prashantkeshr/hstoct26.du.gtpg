@@ -246,6 +246,10 @@ public class PasswordGate(DatabaseService db, AuthService auth, string setting, 
 public sealed class CameraAccess(DatabaseService db, AuthService auth)
     : PasswordGate(db, auth, "camera_password", "camera", "Camera sharing is off on the PC.");
 
+/// <summary>Optional: for clicking and typing in admin programs, admin prompts and the lock screen.</summary>
+public sealed class AdminAccess(DatabaseService db, AuthService auth)
+    : PasswordGate(db, auth, "admin_password", "admin", "No admin password is set on the PC.");
+
 /// <summary>For using Dhurta Host's own window from a connected device.</summary>
 public sealed class AppAccess(DatabaseService db, AuthService auth)
     : PasswordGate(db, auth, "app_password", "Dhurta Host", "Remote use of Dhurta Host is off on the PC.");

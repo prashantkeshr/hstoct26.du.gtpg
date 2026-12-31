@@ -222,6 +222,7 @@ public partial class Program
         builder.Services.AddSingleton<CameraService>();
         builder.Services.AddSingleton<CameraAccess>();
         builder.Services.AddSingleton<AppAccess>();
+        builder.Services.AddSingleton<AdminAccess>();
         builder.Services.AddSingleton<Announcer>();
         builder.Services.AddSingleton<ScreenRecorder>();
         builder.Services.AddSingleton<FileTransferService>();

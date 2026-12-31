@@ -98,6 +98,10 @@ internal static class SecurityDialogs
         SeparatePassword(owner, "Dhurta Host password", "A password for using Dhurta Host itself from a connected device (at least 8 characters)",
             "Whoever knows it, and can sign in, can change every setting here, including passwords and protections.", isSignInPassword, save);
 
+    public static bool AdminPassword(IWin32Window owner, Func<string, bool> isSignInPassword, Action<string> save) =>
+        SeparatePassword(owner, "Admin password", "A password for admin programs, admin prompts and the lock screen (at least 8 characters)",
+            "Whoever knows it, and can sign in, can approve anything on this PC. Without it you cannot type on the lock screen from another device.", isSignInPassword, save);
+
     private static bool SeparatePassword(IWin32Window owner, string title, string ask, string warning,
         Func<string, bool> isSignInPassword, Action<string> save)
     {

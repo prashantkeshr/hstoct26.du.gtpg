@@ -54,10 +54,34 @@ public sealed class SecureDesktop(string pipeName = SecureHelper.PipeName, bool 
         try
         {
             if (!Native.OpenProcessToken(process, 0x0008, out var token)) return Marshal.GetLastWin32Error() == 5; // access denied
-            Native.CloseHandle(token);
-            return false;
+            // Windows lets the token of an admin program, or of its sign-in box, be opened: compare levels
+            try { return Level(token) > OwnLevel; }
+            finally { Native.CloseHandle(token); }
         }
         finally { Native.CloseHandle(process); }
+    }
+
+    private static readonly uint OwnLevel = ReadOwnLevel();
+
+    private static uint ReadOwnLevel()
+    {
+        using var own = WindowsIdentity.GetCurrent();
+        return Level(own.Token);
+    }
+
+    // The integrity level: 0x2000 is a normal program, 0x3000 one running as administrator
+    private static uint Level(IntPtr token)
+    {
+        const int TokenIntegrityLevel = 25;
+        var buffer = Marshal.AllocHGlobal(128);
+        try
+        {
+            if (!Native.GetTokenInformation(token, TokenIntegrityLevel, buffer, 128, out _)) return uint.MaxValue; // unknown: ask the helper
+            var sid = Marshal.ReadIntPtr(buffer);
+            var last = Marshal.ReadByte(Native.GetSidSubAuthorityCount(sid)) - 1;
+            return (uint)Marshal.ReadInt32(Native.GetSidSubAuthority(sid, (uint)last));
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
     }
 
     public Bitmap? Capture(Rectangle area)

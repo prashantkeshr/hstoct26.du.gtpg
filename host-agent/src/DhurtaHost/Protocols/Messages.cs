@@ -15,7 +15,7 @@ public enum ClientMessageType
     Ping, Disconnect,
     TextInput, FrameAck, Audio,
     Chat, SelectScreen, Recording, Mode,
-    Hello, Typing, Camera, CameraAck, App
+    Hello, Typing, Camera, CameraAck, App, Admin
 }
 
 public sealed class ClientMessage
@@ -68,7 +68,7 @@ public enum ServerMessageType
     ClipboardText,
     Pong, Error,
     Waiting,                // the person at the PC has not answered yet
-    Chat, Hello, Typing, Camera, App
+    Chat, Hello, Typing, Camera, App, Admin
 }
 
 public static class ServerMessage
@@ -79,8 +79,8 @@ public static class ServerMessage
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public static string AuthOk(string sessionId, int w, int h, string? fileKey, bool viewOnly, string? trust, bool camera = false, string? find = null, bool app = false) =>
-        Serialize(new { type = ServerMessageType.AuthOk, app, find, camera, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, chat = true, modes = true, fileKey, viewOnly, trust });
+    public static string AuthOk(string sessionId, int w, int h, string? fileKey, bool viewOnly, string? trust, bool camera = false, string? find = null, bool app = false, bool admin = false) =>
+        Serialize(new { type = ServerMessageType.AuthOk, admin, app, find, camera, sessionId, screenWidth = w, screenHeight = h, textInput = true, drawsCursor = true, audio = true, chat = true, modes = true, fileKey, viewOnly, trust });
 
     public static string Waiting() =>
         Serialize(new { type = ServerMessageType.Waiting });
@@ -102,6 +102,9 @@ public static class ServerMessage
 
     public static string App(bool unlocked) =>
         Serialize(new { type = ServerMessageType.App, unlocked });
+
+    public static string Admin(bool unlocked, bool needed = false) =>
+        Serialize(new { type = ServerMessageType.Admin, unlocked, needed });
 
     public static string Typing() =>
         Serialize(new { type = ServerMessageType.Typing });

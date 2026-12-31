@@ -51,6 +51,7 @@ export const ServerMessageType = {
   Typing: 'Typing',
   Camera: 'Camera',
   App: 'App',
+  Admin: 'Admin',
   ClipboardText: 'ClipboardText',
   Pong: 'Pong',
   Error: 'Error',
@@ -88,6 +89,8 @@ export interface ServerMessage {
   paced?: boolean
   find?: string
   app?: boolean
+  admin?: boolean
+  needed?: boolean
   unlocked?: boolean
   // AuthFail
   reason?: string
