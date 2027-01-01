@@ -221,6 +221,7 @@ public partial class Program
         builder.Services.AddSingleton<AccessLog>();
         builder.Services.AddSingleton<AudioService>();
         builder.Services.AddSingleton<MicrophoneService>();
+        builder.Services.AddSingleton<GuardMicrophone>();
         builder.Services.AddSingleton<CameraService>();
         builder.Services.AddSingleton<CameraAccess>();
         builder.Services.AddSingleton<AppAccess>();

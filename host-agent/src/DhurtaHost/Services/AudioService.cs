@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
@@ -24,6 +26,10 @@ public class AudioService : IDisposable
     public volatile bool Paused;
 
     protected virtual WasapiCapture Open() => new WasapiLoopbackCapture();
+    /// <summary>A second way to open it, tried when the first fails.</summary>
+    protected virtual WasapiCapture? OpenPlain() => null;
+    /// <summary>A last change to the samples before they are passed on.</summary>
+    protected virtual void Polish(Span<short> samples) { }
     protected virtual ReadOnlySpan<byte> Tag => "AUD1"u8;
 
     public bool Subscribe(Action<byte[]> listener)
@@ -48,11 +54,13 @@ public class AudioService : IDisposable
         idle?.Dispose();
     }
 
-    private bool Start()
+    private bool Start() => Start(Open) || Start(OpenPlain);
+
+    private bool Start(Func<WasapiCapture?> open)
     {
         try
         {
-            var capture = Open();
+            if (open() is not { } capture) return false;
             capture.DataAvailable += (_, e) => Convert(capture.WaveFormat, e.Buffer, e.BytesRecorded);
             // Unplugging headphones or changing the device ends the capture; carry on with the new one
             capture.RecordingStopped += (_, _) => _ = Task.Run(() => Reopen(capture));
@@ -116,7 +124,9 @@ public class AudioService : IDisposable
                 packet = new byte[8 + _pending.Count * 2];
                 Tag.CopyTo(packet);
                 BitConverter.TryWriteBytes(packet.AsSpan(4), TargetRate);
-                Buffer.BlockCopy(_pending.ToArray(), 0, packet, 8, _pending.Count * 2);
+                var samples = _pending.ToArray();
+                Polish(samples);
+                Buffer.BlockCopy(samples, 0, packet, 8, samples.Length * 2);
                 _pending.Clear();
             }
             listeners = _listeners;
@@ -132,10 +142,70 @@ public class AudioService : IDisposable
     }
 }
 
-/// <summary>The same packets from the PC's microphone, tagged "MIC1". Only used while the camera is watched.</summary>
-public sealed class MicrophoneService(ILogger<AudioService> log) : AudioService(log)
+/// <summary>
+/// The same packets from the PC's microphone, tagged "MIC1". Only used while the camera is watched,
+/// or by Guard mode. The sound is "raw", without the noise suppression many laptops apply, which
+/// removes music and other steady sound entirely.
+/// </summary>
+public class MicrophoneService(ILogger<AudioService> log) : AudioService(log)
 {
-    protected override WasapiCapture Open() => new();
+    private double _loudest;
+
     protected override int TargetRate => 16000; // plenty for voices, and a third less to send
     protected override ReadOnlySpan<byte> Tag => "MIC1"u8;
+    protected override WasapiCapture? OpenPlain() => new();
+
+    protected override WasapiCapture Open()
+    {
+        var capture = new WasapiCapture();
+        try
+        {
+            // NAudio does not offer this, so its own Windows audio client is asked directly
+            const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+            var client = typeof(WasapiCapture).GetField("audioClient", hidden)?.GetValue(capture);
+            var windows = typeof(AudioClient).GetField("audioClientInterface", hidden)?.GetValue(client);
+            var properties = new Properties { Size = 16, Options = 1 /* raw */ };
+            var result = windows is IClient2 second ? second.SetClientProperties(ref properties) : -1;
+            if (result != 0) AppLog.Write("WARN", "Microphone", $"Raw sound is not available (0x{result:X})");
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException or ArgumentException)
+        {
+            AppLog.Write("WARN", "Microphone", $"Raw sound is not available: {ex.Message}");
+        }
+        return capture;
+    }
+
+    protected override void Polish(Span<short> samples) => Boost(samples);
+
+    /// <summary>
+    /// Raw sound is very quiet, so it is made louder for listening: at most 12 times, turned down at
+    /// once when something loud comes, and back up over a couple of seconds.
+    /// </summary>
+    public virtual void Boost(Span<short> samples)
+    {
+        var peak = 0;
+        foreach (var v in samples) peak = Math.Max(peak, Math.Abs((int)v));
+        _loudest = Math.Max(peak, _loudest * 0.97);
+        var gain = Math.Clamp(16_000 / Math.Max(1, _loudest), 1, 12);
+        for (var i = 0; i < samples.Length; i++)
+            samples[i] = (short)Math.Clamp(samples[i] * gain, short.MinValue, short.MaxValue);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Properties { public uint Size; public int Offload, Category, Options; }
+
+    // Windows' IAudioClient2. The thirteen methods before the one used only hold its place
+    [ComImport, Guid("726778CD-F60A-4eda-82DE-E47610CD78AA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IClient2
+    {
+        void M1(); void M2(); void M3(); void M4(); void M5(); void M6(); void M7();
+        void M8(); void M9(); void M10(); void M11(); void M12(); void M13();
+        [PreserveSig] int SetClientProperties(ref Properties properties);
+    }
+}
+
+/// <summary>Guard mode's own microphone: unboosted, as it judges each sound against the room's level.</summary>
+public sealed class GuardMicrophone(ILogger<AudioService> log) : MicrophoneService(log)
+{
+    public override void Boost(Span<short> samples) { }
 }

@@ -31,7 +31,7 @@ public sealed class GuardService : IDisposable
 
     private readonly DatabaseService _db;
     private readonly CameraService _camera;
-    private readonly MicrophoneService _microphone;
+    private readonly GuardMicrophone _microphone;
     private readonly AccessLog _log;
     private readonly object _devices = new(); // opening a camera takes seconds: one change at a time
     private readonly object _seen = new();    // what the detectors remember
@@ -44,7 +44,7 @@ public sealed class GuardService : IDisposable
     private System.Threading.Timer? _timer;
     private DateTime _armedAt;
     private double _floor;
-    private int _loud;
+    private int _loud, _heard;
     // A noise clip: the moments just before it, then the rest as it comes
     private const int Rate = 16_000, Before = Rate * 2;
     private readonly List<short> _recent = [];
@@ -72,7 +72,7 @@ public sealed class GuardService : IDisposable
     public DateTime Clock { get; set; } // a test moves time on; zero means now
     private DateTime UtcNow => Clock == default ? DateTime.UtcNow : Clock;
 
-    public GuardService(DatabaseService db, CameraService camera, MicrophoneService microphone, AccessLog log) =>
+    public GuardService(DatabaseService db, CameraService camera, GuardMicrophone microphone, AccessLog log) =>
         (_db, _camera, _microphone, _log) = (db, camera, microphone, log);
 
     public static string Folder => Path.Combine(DatabaseService.DataDirectory, "guard");
@@ -126,7 +126,7 @@ public sealed class GuardService : IDisposable
             var settings = Settings;
             Problem = "";
             if (!settings.On) return;
-            lock (_seen) { _armedAt = UtcNow + delay; _armed = true; _told.Clear(); _kept.Clear(); _floor = 0; _loud = 0; _recent.Clear(); _recording = null; }
+            lock (_seen) { _armedAt = UtcNow + delay; _armed = true; _told.Clear(); _kept.Clear(); _floor = 0; _loud = 0; _heard = 0; _recent.Clear(); _recording = null; }
 
             var chosen = settings.Watch == "audio" ? [] : settings.Cameras;
             var names = chosen.Length > 0 ? CameraService.Cameras() : [];
@@ -293,14 +293,18 @@ public sealed class GuardService : IDisposable
                 _recent.AddRange(samples);
                 if (_recent.Count > Before) _recent.RemoveRange(0, _recent.Count - Before);
             }
-            var (least, times) = (settings.SoundLevel.Length > 0 ? settings.SoundLevel : settings.Level) switch { "low" => (0.15, 6.0), "high" => (0.025, 3.0), _ => (0.06, 4.0) };
+            var (least, times) = (settings.SoundLevel.Length > 0 ? settings.SoundLevel : settings.Level) switch { "low" => (0.02, 5.0), "high" => (0.0035, 2.0), _ => (0.006, 3.0) };
             var loud = level > Math.Max(least, _floor * times);
             // The usual noise of the room, learnt slowly, so a fan does not count
             _floor = _floor == 0 ? level : _floor * 0.98 + level * 0.02;
             if (UtcNow < _armedAt) return;
+            // Once, in the log: what this room sounds like, for when it seems deaf or jumpy
+            if (++_heard == 100)
+                AppLog.Write("INFO", "Guard", FormattableString.Invariant($"Listening: usual level {_floor:0.0000}, a noise needs more than {Math.Max(least, _floor * times):0.0000}"));
             _loud = loud ? _loud + 1 : 0;
-            var heard = _loud >= 3 && _recording is null && finished is null;
-            if (_loud >= 3) _loud = 0;
+            // Twice in a row: long enough for a clap, not for a single click
+            var heard = _loud >= 2 && _recording is null && finished is null;
+            if (_loud >= 2) _loud = 0;
             report = heard && !settings.Clip;
             if (heard) picture = _eyes.Select(e => e.Last).FirstOrDefault(p => p is not null);
             if (heard && settings.Clip && Claim("noise", settings, out var alert))
@@ -369,6 +373,10 @@ public sealed class GuardService : IDisposable
     // MP3 plays inside Telegram and in any browser. Windows' encoder wants 48,000 samples a second
     private static string SaveSound(short[] sound, string name)
     {
+        // Raw microphone sound is quiet; bring the loudest moment up to where it can be heard
+        var peak = sound.Length == 0 ? 0 : sound.Max(v => Math.Abs((int)v));
+        var gain = peak == 0 ? 1 : Math.Clamp(23_000.0 / peak, 1, 40);
+        sound = Array.ConvertAll(sound, v => (short)(v * gain));
         var wide = new byte[sound.Length * 3 * 2];
         for (var i = 0; i < sound.Length; i++)
         {
