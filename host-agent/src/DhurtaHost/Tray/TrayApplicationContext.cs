@@ -217,7 +217,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _watchdog = StartWatchdog(port);
         _form.CameraOffRequested += () => { _cameraAccess.TurnOff(); Record("Camera sharing turned off"); Refresh(); };
         _sessions.CameraViewersChanged += watchers => _form.BeginInvoke(() => ShowCameraNotice(watchers));
-        _guard.Noticed += (what, photo) => _ = _announcer.Guard(what, photo);
+        _guard.Noticed += (what, photo, clip) => _ = _announcer.Guard(what, photo, clip);
         _form.GuardRequested += () =>
         {
             if (SecurityDialogs.Guard(_form, _guard.Settings, CameraService.Cameras(), _announcer.TelegramOn) is not { } chosen) return;

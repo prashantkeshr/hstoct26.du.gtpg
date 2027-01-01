@@ -166,13 +166,14 @@ public sealed partial class Announcer : IDisposable
 
     /// <summary>Sends whatever is due. Anything that fails is tried again on a later turn.</summary>
     /// <summary>Something Guard mode noticed: told at once, with the picture if the owner chose that.</summary>
-    public async Task Guard(string what, byte[]? jpeg)
+    public async Task Guard(string what, byte[]? jpeg, string? clip = null)
     {
         if (!TelegramOn || Secret("telegram_token") is not { } token) return;
         var text = $"{Environment.MachineName}: {what}  ({DateTime.Now:dd MMM HH:mm:ss})";
         try
         {
-            if (jpeg is null) { await Send(text); return; }
+            if (clip is not null) await SendClip(token, clip, text);
+            if (jpeg is null) { if (clip is null) await Send(text); return; }
             using var picture = new ByteArrayContent(jpeg);
             picture.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
             using var form = new MultipartFormDataContent
@@ -191,6 +192,30 @@ public sealed partial class Announcer : IDisposable
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { AppLog.Write("WARN", "Messages", "Could not send a Guard alert."); }
+    }
+
+    private async Task SendClip(string token, string path, string text)
+    {
+        byte[] bytes;
+        try { bytes = await File.ReadAllBytesAsync(path); }
+        catch (IOException) { await Send(text + "\nThe sound clip could not be read."); return; }
+        var mp3 = path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase);
+        using var sound = new ByteArrayContent(bytes);
+        sound.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mp3 ? "audio/mpeg" : "audio/wav");
+        using var form = new MultipartFormDataContent
+        {
+            { new StringContent(TelegramChat), "chat_id" },
+            { new StringContent("true"), "protect_content" },
+            { new StringContent(text), "caption" },
+            { sound, mp3 ? "audio" : "document", Path.GetFileName(path) },
+        };
+        using var response = await _http.PostAsync($"{TelegramBase}/bot{token}/{(mp3 ? "sendAudio" : "sendDocument")}", form);
+        if (response.IsSuccessStatusCode) AppLog.Write("INFO", "Messages", "Sent a Guard sound clip");
+        else
+        {
+            AppLog.Write("WARN", "Messages", $"Telegram refused the sound clip ({(int)response.StatusCode})");
+            await Send(text + "\nThe sound clip could not be sent.");
+        }
     }
 
     public async Task Tick()

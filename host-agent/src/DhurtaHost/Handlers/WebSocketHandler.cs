@@ -490,7 +490,7 @@ public sealed class WebSocketHandler
         }
         if (msg.Button == "photo")
         {
-            if (_guard.Photo(msg.Text ?? "") is { } picture)
+            if (_guard.Saved(msg.Text ?? "") is { } picture)
                 await SendTextAsync(ws, ServerMessage.GuardPhoto(msg.Text!, Convert.ToBase64String(picture)), ct);
             return;
         }
