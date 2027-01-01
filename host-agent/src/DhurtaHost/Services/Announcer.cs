@@ -183,7 +183,12 @@ public sealed partial class Announcer : IDisposable
                 { picture, "photo", "guard.jpg" },
             };
             using var response = await _http.PostAsync($"{TelegramBase}/bot{token}/sendPhoto", form);
-            if (!response.IsSuccessStatusCode) await Send(text + "\nThe picture could not be sent.");
+            if (response.IsSuccessStatusCode) AppLog.Write("INFO", "Messages", "Sent a Guard alert with its picture");
+            else
+            {
+                AppLog.Write("WARN", "Messages", $"Telegram refused the Guard picture ({(int)response.StatusCode})");
+                await Send(text + "\nThe picture could not be sent.");
+            }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { AppLog.Write("WARN", "Messages", "Could not send a Guard alert."); }
     }

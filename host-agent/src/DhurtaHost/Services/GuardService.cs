@@ -30,7 +30,9 @@ public sealed class GuardService : IDisposable
     private readonly object _seen = new();    // what the detectors remember
     private readonly object _files = new();   // the list of events and the snapshots
     private readonly List<Eye> _eyes = [];
-    private readonly Dictionary<string, DateTime> _told = [];
+    private readonly Dictionary<string, DateTime> _told = [], _kept = [];
+    // However often alerts are wanted, what happens is saved, though not a picture every second
+    private static readonly TimeSpan KeepEvery = TimeSpan.FromSeconds(10);
     private Action<byte[]>? _ear;
     private System.Threading.Timer? _timer;
     private DateTime _armedAt;
@@ -45,6 +47,7 @@ public sealed class GuardService : IDisposable
         public byte[]? Before, Last;
         public long Sampled, Seen;
         public int Moved;
+        public bool Seeing;
     }
 
     /// <summary>What happened, and a picture if the owner wants one sent.</summary>
@@ -99,7 +102,7 @@ public sealed class GuardService : IDisposable
             var settings = Settings;
             Problem = "";
             if (!settings.On) return;
-            lock (_seen) { _armedAt = UtcNow + delay; _armed = true; _told.Clear(); _floor = 0; _loud = 0; }
+            lock (_seen) { _armedAt = UtcNow + delay; _armed = true; _told.Clear(); _kept.Clear(); _floor = 0; _loud = 0; }
 
             var names = settings.Cameras.Length > 0 ? CameraService.Cameras() : [];
             foreach (var name in settings.Cameras)
@@ -161,6 +164,11 @@ public sealed class GuardService : IDisposable
     {
         var now = Environment.TickCount64;
         eye.Seen = now;
+        if (!eye.Seeing)
+        {
+            eye.Seeing = true;
+            AppLog.Write("INFO", "Guard", $"Watching {eye.Name}: pictures are arriving");
+        }
         if (now - eye.Sampled < SampleMs) return;
         eye.Sampled = now;
         try { OnPicture(eye.Name, packet.AsSpan(4).ToArray()); }
@@ -171,7 +179,8 @@ public sealed class GuardService : IDisposable
     public void OnPicture(string camera, byte[] jpeg)
     {
         var now = Gray(jpeg);
-        var notice = false;
+        var moved = false;
+        var lit = false;
         lock (_seen)
         {
             if (!_armed) return;
@@ -180,12 +189,27 @@ public sealed class GuardService : IDisposable
             var before = eye.Before;
             (eye.Before, eye.Last) = (now, jpeg);
             if (before is null || UtcNow < _armedAt) return;
+            lit = LightChanged(before, now);
             var share = Settings.Level switch { "low" => 0.08, "high" => 0.01, _ => 0.03 };
             eye.Moved = Changed(before, now) > share ? eye.Moved + 1 : 0;
             // Twice running, so one odd picture is not reported
-            if (eye.Moved >= 2) { eye.Moved = 0; notice = true; }
+            if (eye.Moved >= 2) { eye.Moved = 0; moved = true; }
         }
-        if (notice) Notice(camera, $"Movement seen by {camera}", jpeg);
+        if (lit) Notice(camera + " light", $"Light changed at {camera}", jpeg);
+        if (moved) Notice(camera, $"Movement seen by {camera}", jpeg);
+    }
+
+    // A light switched on or off turns most of the picture brighter, or darker, at once.
+    // Something walking into view changes only the part it covers
+    private static bool LightChanged(byte[] before, byte[] now)
+    {
+        int brighter = 0, darker = 0;
+        for (var i = 0; i < now.Length; i++)
+        {
+            if (now[i] - before[i] > 15) brighter++;
+            else if (before[i] - now[i] > 15) darker++;
+        }
+        return Math.Max(brighter, darker) > now.Length * 0.6;
     }
 
     // The share of the picture that changed, leaving out an overall change in brightness
@@ -248,17 +272,20 @@ public sealed class GuardService : IDisposable
     private void Notice(string source, string what, byte[]? jpeg)
     {
         var settings = Settings;
+        bool alert;
         lock (_seen)
         {
-            if (_told.TryGetValue(source, out var last) && UtcNow - last < TimeSpan.FromMinutes(settings.QuietMinutes)) return;
-            _told[source] = UtcNow;
+            if (_kept.TryGetValue(source, out var saved) && UtcNow - saved < KeepEvery) return;
+            _kept[source] = UtcNow;
+            alert = !_told.TryGetValue(source, out var last) || UtcNow - last >= TimeSpan.FromMinutes(settings.QuietMinutes);
+            if (alert) _told[source] = UtcNow;
         }
         // Not on the camera or microphone's own thread: it has to keep reading
-        _ = Task.Run(() => Keep(what, jpeg, settings));
-        _log.Add(what, new ClientInfo("", "Guard"));
+        _ = Task.Run(() => Keep(what, jpeg, settings, alert));
+        if (alert) _log.Add(what, new ClientInfo("", "Guard"));
     }
 
-    private void Keep(string what, byte[]? jpeg, GuardSettings settings)
+    private void Keep(string what, byte[]? jpeg, GuardSettings settings, bool alert)
     {
         var at = DateTime.Now;
         var photo = "";
@@ -279,7 +306,7 @@ public sealed class GuardService : IDisposable
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AppLog.Write("WARN", "Guard", $"Could not save the event: {ex.Message}"); }
-        Noticed?.Invoke(what, settings.Photo ? jpeg : null);
+        if (alert) Noticed?.Invoke(what, settings.Photo ? jpeg : null);
     }
 
     /// <summary>Deletes the oldest snapshots past the size limit.</summary>

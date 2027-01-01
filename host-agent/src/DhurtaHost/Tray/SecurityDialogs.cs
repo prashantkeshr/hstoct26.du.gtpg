@@ -281,7 +281,7 @@ internal static class SecurityDialogs
 
         page.Controls.AddRange([
             noise, Note("Sensitivity", Ink), level, quiet, size, photo,
-            Note(telegram ? "Alerts go to your Telegram, which keeps a copy of any snapshot sent." : "Set up Telegram to get alerts on your phone. Without it, events are only listed.", Muted),
+            Note(telegram ? "Alerts go to your Telegram, which keeps a copy of any snapshot sent. Everything noticed is saved on this PC, alerted or not." : "Set up Telegram to get alerts on your phone. Without it, events are only listed.", Muted),
             problem,
             Button(now.On ? "Save and keep watching" : "Turn on (starts in 30 seconds)", Accent, () =>
             {
