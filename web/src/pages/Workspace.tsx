@@ -398,6 +398,10 @@ export default function Workspace() {
           showToast(msg.message ?? 'Sound is off on the PC.')
           break
         }
+        if (msg.code === 'LOCK') {
+          showToast(msg.message ?? 'The PC is locked.')
+          break
+        }
         if (msg.code === 'SAVER') {
           // The PC sends no sound while it saves, so stop asking for it
           if (audioRef.current && !soundForRecordingRef.current && msg.message?.includes('sound is off')) {
@@ -884,6 +888,7 @@ export default function Workspace() {
                 {!viewOnly && <button type="button" className={toolButton} title="Copy the PC's clipboard to this device" onClick={() => send({ type: 'ClipboardGet' })}>Copy</button>}
                 {!viewOnly && <button type="button" className={toolButton} title="Paste this device's clipboard on the PC" onClick={pasteFromDevice}>Paste</button>}
                 <button type="button" className={toolButton} onClick={() => setTips(true)}>Tips</button>
+                <button type="button" className={toolButton} title="Lock the PC now" onClick={() => send({ type: 'Lock' })}>Lock PC</button>
                 <button type="button" className={`${toolButton} !text-red-400`} onClick={disconnect}>Disconnect</button>
               </>
             )}

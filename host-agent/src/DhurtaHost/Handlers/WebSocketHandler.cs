@@ -780,6 +780,14 @@ public sealed class WebSocketHandler
                 }
                 break;
 
+            // Locking only protects the PC, so any signed-in device may, view-only ones included
+            case ClientMessageType.Lock:
+                var locked = PcLock.Run();
+                if (locked && _connected.Values.FirstOrDefault(c => c.Socket == ws).Info is { } locker)
+                    _accessLog.Add("PC locked from a connected device", new ClientInfo(locker.Ip, locker.Device));
+                await SendTextAsync(ws, ServerMessage.Error("LOCK", locked ? "The PC is locked." : "The PC could not be locked."), ct);
+                break;
+
             case ClientMessageType.Guard:
                 await HandleGuardAsync(ws, msg, ct);
                 break;

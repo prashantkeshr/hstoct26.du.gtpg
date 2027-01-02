@@ -15,7 +15,7 @@ public enum ClientMessageType
     Ping, Disconnect,
     TextInput, FrameAck, Audio,
     Chat, SelectScreen, Recording, Mode,
-    Hello, Typing, Camera, CameraAck, App, Admin, Guard
+    Hello, Typing, Camera, CameraAck, App, Admin, Guard, Lock
 }
 
 public sealed class ClientMessage

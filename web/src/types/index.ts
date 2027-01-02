@@ -65,7 +65,7 @@ export type ClientMessageType =
   | 'MouseMove' | 'MouseButton' | 'MouseScroll'
   | 'KeyDown' | 'KeyUp'
   | 'ClipboardGet' | 'ClipboardSet'
-  | 'Ping' | 'Disconnect' | 'TextInput' | 'FrameAck' | 'Audio'
+  | 'Ping' | 'Disconnect' | 'TextInput' | 'FrameAck' | 'Audio' | 'Lock'
 
 export interface ServerMessage {
   type: string

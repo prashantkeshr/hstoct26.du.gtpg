@@ -166,32 +166,90 @@ public sealed partial class Announcer : IDisposable
 
     /// <summary>Sends whatever is due. Anything that fails is tried again on a later turn.</summary>
     /// <summary>Something Guard mode noticed: told at once, with the picture if the owner chose that.</summary>
-    public async Task Guard(string what, byte[]? jpeg, string? clip = null)
+    // Guard alerts wait here until Telegram takes them, so an internet cut does not lose them.
+    // Kept in memory: what is noticed is saved on the PC either way
+    private sealed record Alert(string Text, byte[]? Picture, string? Clip, bool Late = false);
+    private readonly List<Alert> _alerts = [];
+    private readonly SemaphoreSlim _delivering = new(1);
+    private const int AlertsKept = 60;
+
+    public Task Guard(string what, byte[]? jpeg, string? clip = null)
     {
-        if (!TelegramOn || Secret("telegram_token") is not { } token) return;
+        if (!TelegramOn) return Task.CompletedTask;
         var text = $"{Environment.MachineName}: {what}  ({DateTime.Now:dd MMM HH:mm:ss})";
+        lock (_alerts)
+        {
+            if (clip is not null) _alerts.Add(new Alert(text, null, clip));
+            if (jpeg is not null) _alerts.Add(new Alert(text, jpeg, null));
+            if (clip is null && jpeg is null) _alerts.Add(new Alert(text, null, null));
+            while (_alerts.Count > AlertsKept) _alerts.RemoveAt(0);
+        }
+        return Deliver();
+    }
+
+    private async Task Deliver()
+    {
+        if (!await _delivering.WaitAsync(0)) return;
         try
         {
-            if (clip is not null) await SendClip(token, clip, text);
-            if (jpeg is null) { if (clip is null) await Send(text); return; }
-            using var picture = new ByteArrayContent(jpeg);
-            picture.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
-            using var form = new MultipartFormDataContent
+            while (true)
             {
-                { new StringContent(TelegramChat), "chat_id" },
-                { new StringContent("true"), "protect_content" },
-                { new StringContent(text), "caption" },
-                { picture, "photo", "guard.jpg" },
-            };
-            using var response = await _http.PostAsync($"{TelegramBase}/bot{token}/sendPhoto", form);
-            if (response.IsSuccessStatusCode) AppLog.Write("INFO", "Messages", "Sent a Guard alert with its picture");
-            else
-            {
-                AppLog.Write("WARN", "Messages", $"Telegram refused the Guard picture ({(int)response.StatusCode})");
-                await Send(text + "\nThe picture could not be sent.");
+                Alert next;
+                lock (_alerts)
+                {
+                    if (_alerts.Count == 0) return;
+                    next = _alerts[0];
+                }
+                if (!TelegramOn || Secret("telegram_token") is not { } token)
+                {
+                    lock (_alerts) _alerts.Clear();
+                    return;
+                }
+                try { await SendAlert(token, next); }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+                {
+                    if (next.Late) return;
+                    AppLog.Write("WARN", "Messages", "Could not send a Guard alert; it will be tried again.");
+                    lock (_alerts)
+                        if (_alerts.Count > 0 && ReferenceEquals(_alerts[0], next))
+                            _alerts[0] = next with { Late = true, Text = next.Text + "\nSent late: it could not be sent at the time." };
+                    return;
+                }
+                lock (_alerts)
+                    if (_alerts.Count > 0 && ReferenceEquals(_alerts[0], next)) _alerts.RemoveAt(0);
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { AppLog.Write("WARN", "Messages", "Could not send a Guard alert."); }
+        finally { _delivering.Release(); }
+    }
+
+    // Telegram busy or down is worth another try; any other refusal would only be refused again
+    private static void TryLater(HttpResponseMessage response)
+    {
+        if ((int)response.StatusCode is 429 or >= 500) throw new HttpRequestException("Telegram is busy.");
+    }
+
+    private async Task SendAlert(string token, Alert alert)
+    {
+        var (text, jpeg, clip, _) = alert;
+        if (clip is not null) { await SendClip(token, clip, text); return; }
+        if (jpeg is null) { await Send(text); return; }
+        using var picture = new ByteArrayContent(jpeg);
+        picture.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+        using var form = new MultipartFormDataContent
+        {
+            { new StringContent(TelegramChat), "chat_id" },
+            { new StringContent("true"), "protect_content" },
+            { new StringContent(text), "caption" },
+            { picture, "photo", "guard.jpg" },
+        };
+        using var response = await _http.PostAsync($"{TelegramBase}/bot{token}/sendPhoto", form);
+        if (response.IsSuccessStatusCode) AppLog.Write("INFO", "Messages", "Sent a Guard alert with its picture");
+        else
+        {
+            TryLater(response);
+            AppLog.Write("WARN", "Messages", $"Telegram refused the Guard picture ({(int)response.StatusCode})");
+            await Send(text + "\nThe picture could not be sent.");
+        }
     }
 
     private async Task SendClip(string token, string path, string text)
@@ -213,6 +271,7 @@ public sealed partial class Announcer : IDisposable
         if (response.IsSuccessStatusCode) AppLog.Write("INFO", "Messages", "Sent a Guard sound clip");
         else
         {
+            TryLater(response);
             AppLog.Write("WARN", "Messages", $"Telegram refused the sound clip ({(int)response.StatusCode})");
             await Send(text + "\nThe sound clip could not be sent.");
         }
@@ -226,6 +285,7 @@ public sealed partial class Announcer : IDisposable
             var url = Address();
             // Separately: one service being unreachable must not hold up the other
             await Try(() => PostNote(url));
+            await Try(Deliver);
             await Try(() => Telegram(url));
         }
         finally { _busy.Release(); }

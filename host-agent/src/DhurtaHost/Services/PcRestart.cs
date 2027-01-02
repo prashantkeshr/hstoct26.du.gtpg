@@ -10,6 +10,13 @@ namespace DhurtaHost.Services;
 /// again and locks the screen at once, so this app starts behind the lock and can be reached.
 /// Windows does not do this after a power cut or a full shut down.
 /// </summary>
+public static class PcLock
+{
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool LockWorkStation();
+
+    public static Func<bool> Run { get; set; } = LockWorkStation; // a test replaces it
+}
+
 public static class PcRestart
 {
     /// <summary>Time for the reply to reach whoever asked, in seconds.</summary>

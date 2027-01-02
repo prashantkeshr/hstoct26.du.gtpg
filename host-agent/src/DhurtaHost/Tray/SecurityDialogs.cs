@@ -94,6 +94,25 @@ internal static class SecurityDialogs
         SeparatePassword(owner, "Camera password", "A separate password for camera and microphone (at least 8 characters)",
             "Whoever knows it, and can sign in, can see and hear around this PC.", isSignInPassword, save);
 
+    /// <summary>Asked at the PC while Guard mode watches. <paramref name="check"/> says why a password is refused.</summary>
+    public static bool GuardPassword(Func<string, string?> check)
+    {
+        var (form, page) = Window("Guard mode is on");
+        using var _ = form;
+        form.TopMost = true;
+        var password = Field(password: true);
+        var problem = Note("", Color.FromArgb(248, 113, 113));
+        var go = Button("Continue", Accent, () =>
+        {
+            if (check(password.Text) is { } refusal) { problem.Text = refusal; password.Clear(); password.Focus(); }
+            else form.DialogResult = DialogResult.OK;
+        });
+        page.Controls.AddRange([Note("Enter the camera password to stop or change it", Ink), password, problem, go]);
+        form.AcceptButton = go as IButtonControl;
+        form.Shown += (_, _) => { form.Activate(); password.Focus(); };
+        return form.ShowDialog() == DialogResult.OK;
+    }
+
     public static bool AppPassword(IWin32Window owner, Func<string, bool> isSignInPassword, Action<string> save) =>
         SeparatePassword(owner, "Dhurta Host password", "A password for using Dhurta Host itself from a connected device (at least 8 characters)",
             "Whoever knows it, and can sign in, can change every setting here, including passwords and protections.", isSignInPassword, save);

@@ -27,6 +27,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly AdminAccess _adminAccess;
     private readonly GuardService _guard;
     private CameraNotice? _guardNotice;
+    private readonly PasswordGate _guardPassword; // the camera password, counting wrong tries apart from remote ones
     private bool _savingPower;
     private string _saving = "";
     private Watchdog? _watchdog;
@@ -70,6 +71,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _appAccess = services.GetRequiredService<AppAccess>();
         _adminAccess = services.GetRequiredService<AdminAccess>();
         _guard = services.GetRequiredService<GuardService>();
+        _guardPassword = new CameraAccess(services.GetRequiredService<DatabaseService>(), services.GetRequiredService<AuthService>());
         var port = services.GetRequiredService<IConfiguration>().GetValue("Port", 8765);
         _limiter = services.GetRequiredService<RateLimiterService>();
         Application.AddMessageFilter(new RemoteInputBlocker());
@@ -86,7 +88,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _tray.BalloonTipClicked += (_, _) => ShowWindow();
 
         _form.OptionChanged += OnOptionChanged;
-        _form.ExitRequested += ExitGracefully;
+        _form.ExitRequested += ExitAsked;
         _form.FormClosing += (_, e) =>
         {
             if (_exiting || e.CloseReason != CloseReason.UserClosing) return;
@@ -157,6 +159,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _form.SecureControlRequested += async on => await SetSecureControl(on);
         _form.CameraPasswordRequested += () =>
         {
+            if (!MayChangeGuard()) return;
             var owner = _db.GetOwner();
             if (SecurityDialogs.CameraPassword(_form, password => owner is not null && _auth.VerifyPassword(password, owner.PasswordHash), _cameraAccess.Set))
                 Record("Camera password set");
@@ -170,15 +173,16 @@ public sealed class TrayApplicationContext : ApplicationContext
             Refresh();
         };
         _form.AdminOffRequested += () => { _adminAccess.TurnOff(); Record("Admin password removed"); Refresh(); };
-        _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); _appAccess.Unlock(); _adminAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
+        _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); _guardPassword.Unlock(); _appAccess.Unlock(); _adminAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
         _form.TelegramSetupRequested += () =>
         {
+            if (!MayChangeGuard()) return;
             _announcer.Paused = true;
             if (SecurityDialogs.Telegram(_form, _announcer)) Record("Telegram messages set up");
             _announcer.Paused = false;
             Refresh();
         };
-        _form.TelegramOffRequested += () => { Record("Telegram messages turned off"); _announcer.TelegramOff(); Refresh(); };
+        _form.TelegramOffRequested += () => { if (!MayChangeGuard()) return; Record("Telegram messages turned off"); _announcer.TelegramOff(); Refresh(); };
         _form.CommandsSetupRequested += () =>
         {
             if (SecurityDialogs.CommandCode(_form, _announcer)) Record("Telegram commands allowed");
@@ -215,11 +219,12 @@ public sealed class TrayApplicationContext : ApplicationContext
             _tray.ShowBalloonTip(6000, "Dhurta Host is being used remotely", $"{who.Device} entered its password.", ToolTipIcon.Warning);
         });
         _watchdog = StartWatchdog(port);
-        _form.CameraOffRequested += () => { _cameraAccess.TurnOff(); Record("Camera sharing turned off"); Refresh(); };
+        _form.CameraOffRequested += () => { if (!MayChangeGuard()) return; _cameraAccess.TurnOff(); Record("Camera sharing turned off"); Refresh(); };
         _sessions.CameraViewersChanged += watchers => _form.BeginInvoke(() => ShowCameraNotice(watchers));
         _guard.Noticed += (what, photo, clip) => _ = _announcer.Guard(what, photo, clip);
         _form.GuardRequested += () =>
         {
+            if (!MayChangeGuard()) return;
             if (SecurityDialogs.Guard(_form, _guard.Settings, CameraService.Cameras(), _announcer.TelegramOn) is not { } chosen) return;
             var was = _guard.On;
             // Opening cameras takes a few seconds; the window stays responsive meanwhile
@@ -367,13 +372,35 @@ public sealed class TrayApplicationContext : ApplicationContext
         if (_guardNotice is null)
         {
             _guardNotice = new CameraNotice();
-            _guardNotice.StopRequested += () => _ = Task.Run(_guard.TurnOff).ContinueWith(_ => _form.BeginInvoke(() => { Record("Guard mode turned off"); Refresh(); }));
+            _guardNotice.StopRequested += () =>
+            {
+                if (!MayChangeGuard()) return;
+                _ = Task.Run(_guard.TurnOff).ContinueWith(_ => _form.BeginInvoke(() => { Record("Guard mode turned off"); Refresh(); }));
+            };
         }
         var above = _cameraNotice is { Visible: true } ? 1 : 0;
         _guardNotice.ShowText("● Guard mode is on\nWatching for movement and noise", above);
     }
 
     private void Record(string what) => _accessLog.Add(what, new ClientInfo("", "This PC"));
+
+    // While Guard mode watches, whoever is at the PC needs the camera password to stop it or to
+    // take away what it relies on
+    private bool MayChangeGuard()
+    {
+        if (!_guard.On || !_cameraAccess.IsOn) return true;
+        return SecurityDialogs.GuardPassword(password =>
+        {
+            var refusal = _guardPassword.Check(password);
+            if (refusal?.StartsWith("Wrong") == true) Record("Wrong password tried on Guard mode");
+            return refusal;
+        });
+    }
+
+    private void ExitAsked()
+    {
+        if (MayChangeGuard()) ExitGracefully();
+    }
 
     private ChatWindow OpenChat(LiveConnection who)
     {
@@ -630,8 +657,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         Refresh();
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool LockWorkStation();
-
     // A command from the owner's Telegram chat, already checked against their code
     private string Perform(string command)
     {
@@ -653,7 +678,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 Reboot(new ClientInfo("", "Telegram"));
                 return $"Restarting the PC in {PcRestart.Delay} seconds. The new link follows when it is back, at the lock screen.";
             case "/lock":
-                return LockWorkStation() ? "Windows is locked." : "Windows could not be locked.";
+                return PcLock.Run() ? "Windows is locked." : "Windows could not be locked.";
             case "/off":
             case "/on":
                 OnOptionChanged(AgentOption.RemoteAccess, command == "/on");
@@ -699,7 +724,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         menu.Opening += (_, _) => power.Text = _settings.RemoteAccess ? "Stop remote access" : "Start remote access";
         menu.Items.Add("Restart Dhurta Host", null, (_, _) => Restart("Restarted at the PC"));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit Dhurta Host", null, (_, _) => ExitGracefully());
+        menu.Items.Add("Exit Dhurta Host", null, (_, _) => ExitAsked());
         return menu;
     }
 
