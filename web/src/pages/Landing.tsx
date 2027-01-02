@@ -1,6 +1,9 @@
 import { Link } from 'react-router-dom'
 import { SitePage } from '../components/Site'
+import ToolButton from '../components/ToolButton'
 import { Devices, GuardArt } from '../components/Art'
+
+const MENU = [['keyboard', 'Keys'], ['full', 'Full'], ['chat', 'Chat'], ['sound', 'Sound'], ['camera', 'Camera'], ['record', 'Record'], ['files', 'Files'], ['lock', 'Lock'], ['power', 'End']] as const
 
 const FEATURES = [
   ['Use your PC', [
@@ -48,6 +51,24 @@ export default function Landing() {
         </div>
         <p className="text-sm text-zinc-500 mt-4">Runs on Windows 10 and 11, 64-bit. Control it from any modern browser.</p>
       </section>
+
+      {/* A drawing of the live screen, with the real menu on it */}
+      <div aria-hidden="true" inert className="max-w-2xl mx-auto mb-14 rounded-xl border border-border bg-surface-1 p-2 select-none">
+        <div className="relative aspect-[4/3] sm:aspect-[16/10] rounded-lg overflow-hidden bg-gradient-to-br from-violet-950 via-surface-2 to-surface-0">
+          <div className="absolute inset-x-0 top-2 flex justify-center">
+            <div className="flex flex-wrap justify-center max-w-[92%] gap-0.5 rounded-lg bg-surface-1/90 border border-border p-1">
+              {MENU.map(([icon, label]) => <ToolButton key={icon} icon={icon} label={label} tabIndex={-1} className={icon === 'power' ? '!text-red-400' : ''} />)}
+            </div>
+          </div>
+          <div className="absolute left-[8%] right-[30%] bottom-[16%] h-[38%] rounded-md bg-surface-0/80 border border-border">
+            <div className="h-5 border-b border-border" />
+            <div className="p-3 space-y-2"><div className="h-2 w-3/4 rounded bg-surface-3" /><div className="h-2 w-1/2 rounded bg-surface-3" /><div className="h-2 w-2/3 rounded bg-surface-3" /></div>
+          </div>
+          <div className="absolute inset-x-0 bottom-0 h-7 bg-surface-1 flex items-center justify-center gap-2">
+            <img src="/brand/mark.png" alt="" width={18} height={18} /><span className="w-4 h-4 rounded bg-surface-3" /><span className="w-4 h-4 rounded bg-surface-3" />
+          </div>
+        </div>
+      </div>
 
       <section className="py-10 border-t border-border">
         <h2 className="text-2xl font-semibold text-white mb-2">One PC, on every screen you own</h2>
