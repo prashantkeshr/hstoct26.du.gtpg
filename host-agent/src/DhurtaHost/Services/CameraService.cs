@@ -17,6 +17,7 @@ public sealed class CameraService : IDisposable
         "fast" => new(480, 15, 45),
         "sharp" => new(960, 10, 80),
         "guard" => new(640, 3, 60), // only looked at twice a second
+        "guardvideo" => new(640, 8, 60), // enough for the short videos Guard keeps
         _ => new(640, 12, 60),
     };
     private readonly object _lock = new();
@@ -62,7 +63,7 @@ public sealed class CameraService : IDisposable
             _runs.TryGetValue(camera, out var run);
             var alive = run is { Stop: false };
             // Guard mode takes a camera that is already open as it finds it
-            var keep = alive && (quality == "guard" || CaptureWidth(run!.Quality) == CaptureWidth(Pick(quality)));
+            var keep = alive && (quality?.StartsWith("guard") == true || CaptureWidth(run!.Quality) == CaptureWidth(Pick(quality)));
             if (!keep)
             {
                 // The camera must be free before it can be opened again at another size
@@ -75,7 +76,7 @@ public sealed class CameraService : IDisposable
                 if (problem is not null) { next.Stop = true; return problem; }
                 _runs[camera] = run = next;
             }
-            if (quality != "guard") run!.Quality = Pick(quality); // a change of mode does not reopen the camera
+            if (quality?.StartsWith("guard") != true) run!.Quality = Pick(quality); // a change of mode does not reopen the camera
             run!.Listeners -= listener;
             run.Listeners += listener;
             return null;

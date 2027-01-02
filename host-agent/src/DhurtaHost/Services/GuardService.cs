@@ -9,7 +9,7 @@ public sealed record GuardSettings(
     bool On = false, string[]? Cameras = null, bool Noise = true, string Level = "medium",
     int QuietMinutes = 5, bool Photo = false, int Megabytes = 200, bool Clip = false,
     string Watch = "", bool Movement = true, bool Lights = true, string SoundLevel = "", int ClipSeconds = 10,
-    int From = 0, int Until = 0)
+    int From = 0, int Until = 0, int VideoSeconds = 0)
 {
     public string[] Cameras { get; init; } = Cameras ?? [];
 
@@ -63,6 +63,14 @@ public sealed class GuardService : IDisposable
         public bool Seeing;
     }
 
+    // A video: the last two seconds of each camera's pictures, then the one being made
+    private static readonly TimeSpan Lead = TimeSpan.FromSeconds(2);
+    private readonly Dictionary<string, Queue<(DateTime At, byte[] Jpeg)>> _lately = [];
+    private Film? _film;
+
+    private sealed record Film(string Camera, string What, byte[]? Picture, GuardSettings Settings, bool Alert, DateTime Until,
+        List<(DateTime At, byte[] Jpeg)> Frames, List<short> Sound);
+
     /// <summary>What happened, with a picture and a sound clip's file if the owner wants those sent.</summary>
     public event Action<string, byte[]?, string?>? Noticed;
 
@@ -99,6 +107,7 @@ public sealed class GuardService : IDisposable
         Noise = watch != "video",
         SoundLevel = s.SoundLevel is "low" or "medium" or "high" ? s.SoundLevel : s.Level is "low" or "high" ? s.Level : "medium",
         ClipSeconds = Math.Clamp(s.ClipSeconds, 5, 30),
+        VideoSeconds = s.VideoSeconds <= 0 ? 0 : Math.Clamp(s.VideoSeconds, 5, 30),
         From = Math.Clamp(s.From, 0, 23),
         Until = Math.Clamp(s.Until, 0, 23),
         Cameras = s.Cameras.Distinct().Take(8).ToArray(),
@@ -126,7 +135,7 @@ public sealed class GuardService : IDisposable
             var settings = Settings;
             Problem = "";
             if (!settings.On) return;
-            lock (_seen) { _armedAt = UtcNow + delay; _armed = true; _told.Clear(); _kept.Clear(); _floor = 0; _loud = 0; _heard = 0; _recent.Clear(); _recording = null; }
+            lock (_seen) { _armedAt = UtcNow + delay; _armed = true; _told.Clear(); _kept.Clear(); _floor = 0; _loud = 0; _heard = 0; _recent.Clear(); _recording = null; _film = null; _lately.Clear(); }
 
             var chosen = settings.Watch == "audio" ? [] : settings.Cameras;
             var names = chosen.Length > 0 ? CameraService.Cameras() : [];
@@ -137,7 +146,7 @@ public sealed class GuardService : IDisposable
                 var eye = new Eye(name) { Seen = Environment.TickCount64 };
                 eye.Listener = packet => See(eye, packet);
                 lock (_seen) _eyes.Add(eye);
-                if (_camera.Watch(eye.Listener, index, "guard") is { } problem) Problem = problem;
+                if (_camera.Watch(eye.Listener, index, settings.VideoSeconds > 0 ? "guardvideo" : "guard") is { } problem) Problem = problem;
             }
             if (settings.Noise)
             {
@@ -153,7 +162,7 @@ public sealed class GuardService : IDisposable
         _timer?.Dispose();
         _timer = null;
         List<Eye> eyes;
-        lock (_seen) { eyes = [.. _eyes]; _eyes.Clear(); _armed = false; _recording = null; _recent.Clear(); }
+        lock (_seen) { eyes = [.. _eyes]; _eyes.Clear(); _armed = false; _recording = null; _recent.Clear(); _film = null; _lately.Clear(); }
         foreach (var eye in eyes) _camera.Unwatch(eye.Listener!);
         if (_ear is not null) _microphone.Unsubscribe(_ear);
         _ear = null;
@@ -162,6 +171,10 @@ public sealed class GuardService : IDisposable
     // A camera that was unplugged, or taken by another program, is opened again when it can be
     private void Revive()
     {
+        // A camera that stops sending must not leave a video unfinished for ever
+        Film? due;
+        lock (_seen) due = Finished();
+        Save(due);
         if (!Monitor.TryEnter(_devices)) return;
         try
         {
@@ -194,10 +207,58 @@ public sealed class GuardService : IDisposable
             eye.Seeing = true;
             AppLog.Write("INFO", "Guard", $"Watching {eye.Name}: pictures are arriving");
         }
+        OnFrame(eye.Name, packet.AsSpan(4));
         if (now - eye.Sampled < SampleMs) return;
         eye.Sampled = now;
         try { OnPicture(eye.Name, packet.AsSpan(4).ToArray()); }
         catch (Exception ex) when (ex is ArgumentException or ExternalException or IOException) { AppLog.Write("WARN", "Guard", ex.Message); }
+    }
+
+    /// <summary>Every picture a camera sends, kept for a moment in case a video is wanted.</summary>
+    public void OnFrame(string camera, ReadOnlySpan<byte> picture)
+    {
+        if (Settings.VideoSeconds == 0) return;
+        var jpeg = picture.ToArray();
+        Film? due;
+        lock (_seen)
+        {
+            if (!_armed) return;
+            if (!_lately.TryGetValue(camera, out var frames)) _lately[camera] = frames = new();
+            frames.Enqueue((UtcNow, jpeg));
+            while (UtcNow - frames.Peek().At > Lead) frames.Dequeue();
+            if (_film?.Camera == camera) _film.Frames.Add((UtcNow, jpeg));
+            due = Finished();
+        }
+        Save(due);
+    }
+
+    // Called with _seen held
+    private Film? Finished()
+    {
+        if (_film is not { } film || UtcNow < film.Until) return null;
+        _film = null;
+        return film;
+    }
+
+    private void Save(Film? film)
+    {
+        if (film is not null) _ = Task.Run(() => Keep(film.What, film.Picture, film.Settings, film.Alert, film: film));
+    }
+
+    // Starts a video of what is happening. False when there is no camera picture to make one of.
+    // Called with _seen held
+    private bool Filming(string? camera, string source, string what, byte[]? jpeg, GuardSettings settings)
+    {
+        if (settings.VideoSeconds == 0) return false;
+        camera ??= _lately.Keys.FirstOrDefault();
+        if (camera is null || !_lately.TryGetValue(camera, out var frames)) return false;
+        // One at a time: what happens meanwhile is in the one being made
+        if (_film is not null || _recording is not null || !Claim(source, settings, out var alert)) return true;
+        _film = new Film(camera, what, jpeg ?? frames.LastOrDefault().Jpeg, settings, alert,
+            UtcNow.AddSeconds(settings.VideoSeconds), [.. frames], settings.Noise ? [.. _recent] : []);
+        _recent.Clear();
+        if (alert) _log.Add(what, new ClientInfo("", "Guard"));
+        return true;
     }
 
     /// <summary>Compares a picture with the one before it from the same camera.</summary>
@@ -221,8 +282,8 @@ public sealed class GuardService : IDisposable
             // Twice running, so one odd picture is not reported
             if (eye.Moved >= 2) { eye.Moved = 0; moved = true; }
         }
-        if (lit) Notice(camera + " light", $"Light changed at {camera}", jpeg);
-        if (moved) Notice(camera, $"Movement seen by {camera}", jpeg);
+        if (lit) Notice(camera + " light", $"Light changed at {camera}", jpeg, camera);
+        if (moved) Notice(camera, $"Movement seen by {camera}", jpeg, camera);
     }
 
     // A light switched on or off turns most of the picture brighter, or darker, at once.
@@ -279,16 +340,19 @@ public sealed class GuardService : IDisposable
         byte[]? picture = null;
         Recording? finished = null;
         var report = false;
+        Film? due;
         var settings = Settings;
         lock (_seen)
         {
             if (!_armed) return;
+            if (_film is { } filming) filming.Sound.AddRange(samples);
+            due = Finished();
             if (_recording is { } running)
             {
                 running.Sound.AddRange(samples);
                 if (running.Sound.Count >= Rate * Math.Clamp(running.Settings.ClipSeconds, 5, 30)) (finished, _recording) = (running, null);
             }
-            else if (settings.Clip)
+            else if (_film is null && (settings.Clip || settings.VideoSeconds > 0))
             {
                 _recent.AddRange(samples);
                 if (_recent.Count > Before) _recent.RemoveRange(0, _recent.Count - Before);
@@ -297,36 +361,43 @@ public sealed class GuardService : IDisposable
             var loud = level > Math.Max(least, _floor * times);
             // The usual noise of the room, learnt slowly, so a fan does not count
             _floor = _floor == 0 ? level : _floor * 0.98 + level * 0.02;
-            if (UtcNow < _armedAt) return;
+            if (UtcNow < _armedAt) { Save(due); return; }
             // Once, in the log: what this room sounds like, for when it seems deaf or jumpy
             if (++_heard == 100)
                 AppLog.Write("INFO", "Guard", FormattableString.Invariant($"Listening: usual level {_floor:0.0000}, a noise needs more than {Math.Max(least, _floor * times):0.0000}"));
             _loud = loud ? _loud + 1 : 0;
             // Twice in a row: long enough for a clap, not for a single click
-            var heard = _loud >= 2 && _recording is null && finished is null;
+            var heard = _loud >= 2 && _recording is null && finished is null && _film is null;
             if (_loud >= 2) _loud = 0;
-            report = heard && !settings.Clip;
             if (heard) picture = _eyes.Select(e => e.Last).FirstOrDefault(p => p is not null);
+            // With a camera watching, a noise gets a video with its sound
+            if (heard && Filming(null, "noise", Noise, picture, settings)) heard = false;
+            report = heard && !settings.Clip;
             if (heard && settings.Clip && Claim("noise", settings, out var alert))
             {
                 _recording = new Recording([.. _recent], picture, settings, alert);
                 _recent.Clear();
                 if (alert) _log.Add(Noise, new ClientInfo("", "Guard"));
+                Save(due);
                 return;
             }
         }
+        Save(due);
         if (finished is { } clip) _ = Task.Run(() => Keep(Noise, clip.Picture, clip.Settings, clip.Alert, [.. clip.Sound]));
         else if (report) Notice("noise", Noise, picture);
     }
 
     // ── What was noticed ──────────────────────────────────────────────────────
 
-    private void Notice(string source, string what, byte[]? jpeg)
+    private void Notice(string source, string what, byte[]? jpeg, string? camera = null)
     {
         var settings = Settings;
         bool alert;
         lock (_seen)
+        {
+            if (Filming(camera, source, what, jpeg, settings)) return;
             if (!Claim(source, settings, out alert)) return;
+        }
         // Not on the camera or microphone's own thread: it has to keep reading
         _ = Task.Run(() => Keep(what, jpeg, settings, alert));
         if (alert) _log.Add(what, new ClientInfo("", "Guard"));
@@ -344,11 +415,13 @@ public sealed class GuardService : IDisposable
         return true;
     }
 
-    private void Keep(string what, byte[]? jpeg, GuardSettings settings, bool alert, short[]? sound = null)
+    private void Keep(string what, byte[]? jpeg, GuardSettings settings, bool alert, short[]? sound = null, Film? film = null)
     {
         var at = DateTime.Now;
         var photo = "";
         var clip = "";
+        // Outside the lock: making a video takes a moment, and the list must stay readable
+        if (film is not null) clip = SaveVideo(film, $"{at:yyyyMMdd-HHmmss-fff}.mp4");
         try
         {
             lock (_files)
@@ -367,11 +440,32 @@ public sealed class GuardService : IDisposable
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { AppLog.Write("WARN", "Guard", $"Could not save the event: {ex.Message}"); }
-        if (alert) Noticed?.Invoke(what, settings.Photo ? jpeg : null, clip.Length > 0 ? Path.Combine(Folder, clip) : null);
+        // A video already shows what a snapshot would
+        if (alert) Noticed?.Invoke(what, settings.Photo && !clip.EndsWith(".mp4") ? jpeg : null, clip.Length > 0 ? Path.Combine(Folder, clip) : null);
+    }
+
+    private static string SaveVideo(Film film, string name)
+    {
+        if (film.Frames.Count == 0) return "";
+        var path = Path.Combine(Folder, name);
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            var from = film.Frames[0].At;
+            GuardVideo.Write(path, [.. film.Frames.Select(f => (f.At - from, f.Jpeg))], film.Sound.Count > 0 ? Loud48k([.. film.Sound]) : null);
+            return name;
+        }
+        catch (Exception ex)
+        {
+            // Whatever Windows says, the event and its snapshot are still kept
+            AppLog.Write("WARN", "Guard", $"Could not make the video: {ex.Message}");
+            try { File.Delete(path); } catch (IOException) { }
+            return "";
+        }
     }
 
     // MP3 plays inside Telegram and in any browser. Windows' encoder wants 48,000 samples a second
-    private static string SaveSound(short[] sound, string name)
+    private static byte[] Loud48k(short[] sound)
     {
         // Raw microphone sound is quiet; bring the loudest moment up to where it can be heard
         var peak = sound.Length == 0 ? 0 : sound.Max(v => Math.Abs((int)v));
@@ -384,6 +478,12 @@ public sealed class GuardService : IDisposable
             for (var step = 0; step < 3; step++)
                 BitConverter.TryWriteBytes(wide.AsSpan((i * 3 + step) * 2), (short)(sound[i] + (next - sound[i]) * step / 3));
         }
+        return wide;
+    }
+
+    private static string SaveSound(short[] sound, string name)
+    {
+        var wide = Loud48k(sound);
         using var source = new RawSourceWaveStream(new MemoryStream(wide), new WaveFormat(48_000, 16, 1));
         try
         {
@@ -403,7 +503,7 @@ public sealed class GuardService : IDisposable
     public static void Trim(long most)
     {
         long total = 0;
-        foreach (var file in new DirectoryInfo(Folder).GetFiles("*").Where(f => f.Extension is ".jpg" or ".mp3" or ".wav").OrderByDescending(f => f.Name, StringComparer.Ordinal))
+        foreach (var file in new DirectoryInfo(Folder).GetFiles("*").Where(f => f.Extension is ".jpg" or ".mp3" or ".wav" or ".mp4").OrderByDescending(f => f.Name, StringComparer.Ordinal))
             if ((total += file.Length) > most) file.Delete();
     }
 

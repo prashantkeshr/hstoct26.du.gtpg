@@ -74,10 +74,10 @@ export default function MovableBar({ children }: { children: ReactNode }) {
   return (
     <div ref={area} className="absolute inset-2 z-20 pointer-events-none">
       <div ref={bar}
-        className={`absolute pointer-events-auto max-w-full max-h-full flex items-center gap-1 rounded-lg bg-surface-1/90 border border-border px-1.5 py-1 ${
-          place.upright ? 'flex-col overflow-y-auto' : 'flex-wrap justify-center'}`}
+        className={`absolute pointer-events-auto max-w-full max-h-full items-center gap-0.5 rounded-lg bg-surface-1/90 border border-border p-1 ${
+          place.upright ? 'grid grid-cols-2 justify-items-center content-start overflow-y-auto [&>.wide]:col-span-2' : 'flex flex-wrap justify-center'}`}
         style={{ width: 'max-content', left: `${place.x * 100}%`, top: `${place.y * 100}%`, transform: `translate(${-place.x * 100}%, ${-place.y * 100}%)` }}>
-        <button type="button" className="shrink-0 h-8 w-8 rounded-md text-base leading-none text-zinc-400 hover:bg-surface-3 cursor-move touch-none select-none"
+        <button type="button" className="wide shrink-0 h-8 w-7 rounded-md text-base leading-none text-zinc-400 hover:bg-surface-3 cursor-move touch-none select-none"
           title="Drag to move the menu. Double-click to put it back." aria-label="Move the menu"
           onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { grab.current = null }}
           onDoubleClick={() => keep(HOME)} onKeyDown={keys}>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 export type GuardSettings = { on: boolean; cameras: string[]; noise: boolean; level: string; quietMinutes: number; photo: boolean; clip: boolean
-  watch: string; movement: boolean; lights: boolean; soundLevel: string; clipSeconds: number; from: number; until: number }
+  watch: string; movement: boolean; lights: boolean; soundLevel: string; clipSeconds: number; from: number; until: number; videoSeconds: number }
 export type GuardEvent = { at: string; what: string; photo: string; clip: string }
 export type GuardState = {
   settings: GuardSettings | null
@@ -64,6 +64,10 @@ export default function GuardSection({ state, cameras, onRefresh, onSave, onPhot
           (on) => change({ cameras: on ? [...now.cameras, name] : now.cameras.filter((c) => c !== name) })))}
         {tick('Report movement', now.movement, (movement) => change({ movement }))}
         {tick('Report a light switched on or off', now.lights, (lights) => change({ lights }))}
+        <select className={`${field} w-full`} aria-label="Videos" value={now.videoSeconds} onChange={(e) => change({ videoSeconds: Number(e.target.value) })}>
+          <option value={0}>No videos</option>
+          {[5, 10, 20, 30].map((l) => <option key={l} value={l}>Record and send {l} s videos (Telegram keeps a copy)</option>)}
+        </select>
         <select className={`${field} w-full`} aria-label="Movement sensitivity" value={now.level} onChange={(e) => change({ level: e.target.value })}>
           <option value="low">Movement: only big changes</option><option value="medium">Movement: medium</option><option value="high">Movement: small changes too</option>
         </select>
@@ -95,7 +99,10 @@ export default function GuardSection({ state, cameras, onRefresh, onSave, onPhot
         {saved.on && <button type="button" className="btn-secondary flex-1 text-xs" onClick={() => save(false)}>Turn off</button>}
       </div>
 
-      {state.photo && !state.photo.name.endsWith('.jpg') && (
+      {state.photo?.name.endsWith('.mp4') && (
+        <video className="w-full rounded" controls autoPlay playsInline src={`data:video/mp4;base64,${state.photo.data}`} />
+      )}
+      {state.photo && !/\.(jpg|mp4)$/.test(state.photo.name) && (
         <audio className="w-full" controls autoPlay src={`data:${state.photo.name.endsWith('.mp3') ? 'audio/mpeg' : 'audio/wav'};base64,${state.photo.data}`} />
       )}
       {state.photo?.name.endsWith('.jpg') && (

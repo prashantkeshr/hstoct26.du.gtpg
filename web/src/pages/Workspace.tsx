@@ -16,6 +16,7 @@ import { placeFiles, uploadItems } from '../services/files'
 import { holdUpdate } from '../services/update'
 import { fromDrop, fromFiles, type Item } from '../services/folders'
 import ChatPanel, { type ChatLine } from '../components/ChatPanel'
+import ToolButton from '../components/ToolButton'
 import MovableBar from '../components/MovableBar'
 import { saveScreenshot, startRecording, type Recording } from '../services/recorder'
 import { createVideoPlayer, isVideoPacket } from '../services/videoPlayer'
@@ -727,8 +728,6 @@ export default function Workspace() {
     navigate('/dashboard')
   }
 
-  const toolButton = 'shrink-0 h-8 px-2.5 rounded-md text-xs text-zinc-200 hover:bg-surface-3'
-
   return (
     <div ref={containerRef} className="relative w-full h-[100dvh] bg-black flex flex-col overflow-hidden" tabIndex={-1}
       onDragOver={(e) => e.preventDefault()} onDrop={drop}>
@@ -855,46 +854,41 @@ export default function Workspace() {
         <MovableBar>
             {toolbar && (
               <>
-                <span className="shrink-0 px-1.5 text-[11px] text-zinc-400 tabular-nums">
-                  <span className="status-dot bg-green-400 mr-1.5" />
-                  {stats.ping ? `${stats.ping} ms` : 'Connected'} · {stats.fps} fps
+                <span className="wide shrink-0 px-1 text-[10px] leading-tight text-zinc-400 tabular-nums text-center">
+                  <span className="whitespace-nowrap"><span className="status-dot bg-green-400 mr-1" />{stats.ping ? `${stats.ping} ms` : 'Connected'}</span>
+                  <br />{viewOnly ? <span className="text-amber-400">View only</span> : `${stats.fps} fps`}
                 </span>
-                {viewOnly && <span className="shrink-0 px-1.5 text-[11px] text-amber-400">View only</span>}
-                {!viewOnly && <button type="button" className={toolButton} aria-pressed={keyboard} onClick={() => setKeyboard((k) => !k)}>Keyboard</button>}
-                {modes && <button type="button" className={toolButton} title="Change the picture mode" onClick={nextMode}>{mode.label}</button>}
-                {!viewOnly && screens.count > 1 && <button type="button" className={toolButton} onClick={nextScreen}>
-                  {screens.shown < 0 ? 'All screens' : `Screen ${screens.shown + 1}`}</button>}
-                {chat.available && <button type="button" className={toolButton}
-                  onClick={() => setChat((c) => ({ ...c, open: !c.open, unread: 0 }))}>{chat.unread ? `Chat (${chat.unread})` : 'Chat'}</button>}
-                {chat.available && !recording && <button type="button" className={toolButton}
-                  aria-expanded={recordMenu} onClick={() => setRecordMenu((m) => !m)}>Record</button>}
-                {recording && <button type="button" className={`${toolButton} !text-red-400 tabular-nums`} onClick={stopRecording}>
-                  ■ Stop {Math.floor(recording.seconds / 60)}:{String(recording.seconds % 60).padStart(2, '0')}</button>}
-                {recording && <button type="button" className={toolButton} onClick={pauseRecording}>{recording.paused ? 'Resume' : 'Pause'}</button>}
-                {cameraAllowed && <button type="button" className={`${toolButton} ${camera.on ? '!text-red-400' : ''}`} aria-pressed={cameraOpen}
-                  onClick={() => { if (cameraOpen && camera.on) stopCamera(); setCameraOpen((o) => !o) }}>Camera</button>}
-                {admin.allowed && <button type="button" className={toolButton} aria-pressed={admin.open}
-                  onClick={() => setAdmin((a) => ({ ...a, open: !a.open }))}>{admin.unlocked ? 'Admin on' : 'Admin'}</button>}
-                {appRemote.allowed && <button type="button" className={toolButton} aria-pressed={appRemote.open}
-                  onClick={() => setAppRemote((a) => ({ ...a, open: !a.open }))}>PC app</button>}
-                <button type="button" className={toolButton} title="Save a picture of the screen to this device"
-                  onClick={() => { if (canvasRef.current) { saveScreenshot(canvasRef.current); showToast('Screenshot saved') } }}>Screenshot</button>
-                <button type="button" className={toolButton} aria-pressed={sound} onClick={toggleSound}>{sound ? 'Sound on' : 'Sound'}</button>
-                {!viewOnly && <button type="button" className={toolButton} onClick={openFiles}>Files</button>}
-                <button type="button" className={toolButton} onClick={() => toggleFullscreen().catch(() => {})}>
-                  {fullscreen ? 'Exit full screen' : 'Full screen'}
-                </button>
-                {view.scale > 1 && <button type="button" className={toolButton} onClick={() => setView({ scale: 1, x: 0, y: 0 })}>Fit</button>}
-                {!viewOnly && <button type="button" className={toolButton} title="Copy the PC's clipboard to this device" onClick={() => send({ type: 'ClipboardGet' })}>Copy</button>}
-                {!viewOnly && <button type="button" className={toolButton} title="Paste this device's clipboard on the PC" onClick={pasteFromDevice}>Paste</button>}
-                <button type="button" className={toolButton} onClick={() => setTips(true)}>Tips</button>
-                <button type="button" className={toolButton} title="Lock the PC now" onClick={() => send({ type: 'Lock' })}>Lock PC</button>
-                <button type="button" className={`${toolButton} !text-red-400`} onClick={disconnect}>Disconnect</button>
+                {!viewOnly && <ToolButton icon="keyboard" label="Keys" title="Keyboard" aria-pressed={keyboard} onClick={() => setKeyboard((k) => !k)} />}
+                {modes && <ToolButton icon="quality" label={mode.label} title={`Picture mode: ${mode.label}. Tap to change`} onClick={nextMode} />}
+                {!viewOnly && screens.count > 1 && <ToolButton icon="screen" label={screens.shown < 0 ? 'All' : `No. ${screens.shown + 1}`}
+                  title={screens.shown < 0 ? 'All screens. Tap for the next' : `Screen ${screens.shown + 1}. Tap for the next`} onClick={nextScreen} />}
+                <ToolButton icon={fullscreen ? 'unfull' : 'full'} label={fullscreen ? 'Exit' : 'Full'} title={fullscreen ? 'Exit full screen' : 'Full screen'}
+                  onClick={() => toggleFullscreen().catch(() => {})} />
+                {view.scale > 1 && <ToolButton icon="fit" label="Fit" title="Fit the whole screen" onClick={() => setView({ scale: 1, x: 0, y: 0 })} />}
+                {chat.available && <ToolButton icon="chat" label="Chat" badge={chat.unread}
+                  onClick={() => setChat((c) => ({ ...c, open: !c.open, unread: 0 }))} />}
+                <ToolButton icon={sound ? 'sound' : 'muted'} label="Sound" title={sound ? 'Sound is on. Tap to stop' : 'Listen to the PC'} aria-pressed={sound} onClick={toggleSound} />
+                {cameraAllowed && <ToolButton icon="camera" label="Camera" className={camera.on ? '!text-red-400' : ''} aria-pressed={cameraOpen}
+                  onClick={() => { if (cameraOpen && camera.on) stopCamera(); setCameraOpen((o) => !o) }} />}
+                {chat.available && !recording && <ToolButton icon="record" label="Record" aria-expanded={recordMenu} onClick={() => setRecordMenu((m) => !m)} />}
+                {recording && <ToolButton icon="stop" className="!text-red-400" title="Stop recording"
+                  label={`${Math.floor(recording.seconds / 60)}:${String(recording.seconds % 60).padStart(2, '0')}`} onClick={stopRecording} />}
+                {recording && <ToolButton icon={recording.paused ? 'play' : 'pause'} label={recording.paused ? 'Resume' : 'Pause'} onClick={pauseRecording} />}
+                <ToolButton icon="shot" label="Shot" title="Save a picture of the screen to this device"
+                  onClick={() => { if (canvasRef.current) { saveScreenshot(canvasRef.current); showToast('Screenshot saved') } }} />
+                {!viewOnly && <ToolButton icon="files" label="Files" onClick={openFiles} />}
+                {!viewOnly && <ToolButton icon="copy" label="Copy" title="Copy the PC's clipboard to this device" onClick={() => send({ type: 'ClipboardGet' })} />}
+                {!viewOnly && <ToolButton icon="paste" label="Paste" title="Paste this device's clipboard on the PC" onClick={pasteFromDevice} />}
+                {admin.allowed && <ToolButton icon="admin" label={admin.unlocked ? 'Admin on' : 'Admin'} aria-pressed={admin.open}
+                  onClick={() => setAdmin((a) => ({ ...a, open: !a.open }))} />}
+                {appRemote.allowed && <ToolButton icon="app" label="PC app" aria-pressed={appRemote.open}
+                  onClick={() => setAppRemote((a) => ({ ...a, open: !a.open }))} />}
+                <ToolButton icon="tips" label="Tips" onClick={() => setTips(true)} />
+                <ToolButton icon="lock" label="Lock" title="Lock the PC now" onClick={() => send({ type: 'Lock' })} />
+                <ToolButton icon="power" label="End" title="Disconnect" className="!text-red-400" onClick={disconnect} />
               </>
             )}
-            <button type="button" className={toolButton} aria-expanded={toolbar} onClick={() => setToolbar((t) => !t)}>
-              {toolbar ? 'Hide' : 'Menu'}
-            </button>
+            <ToolButton icon={toolbar ? 'hide' : 'menu'} label={toolbar ? 'Hide' : 'Menu'} aria-expanded={toolbar} onClick={() => setToolbar((t) => !t)} />
         </MovableBar>
       )}
     </div>

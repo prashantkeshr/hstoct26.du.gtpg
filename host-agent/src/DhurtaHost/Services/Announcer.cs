@@ -256,24 +256,29 @@ public sealed partial class Announcer : IDisposable
     {
         byte[] bytes;
         try { bytes = await File.ReadAllBytesAsync(path); }
-        catch (IOException) { await Send(text + "\nThe sound clip could not be read."); return; }
-        var mp3 = path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase);
+        catch (IOException) { await Send(text + "\nThe recording could not be read."); return; }
+        var (method, field, kind) = Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".mp3" => ("sendAudio", "audio", "audio/mpeg"),
+            ".mp4" => ("sendVideo", "video", "video/mp4"),
+            _ => ("sendDocument", "document", "audio/wav"),
+        };
         using var sound = new ByteArrayContent(bytes);
-        sound.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mp3 ? "audio/mpeg" : "audio/wav");
+        sound.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(kind);
         using var form = new MultipartFormDataContent
         {
             { new StringContent(TelegramChat), "chat_id" },
             { new StringContent("true"), "protect_content" },
             { new StringContent(text), "caption" },
-            { sound, mp3 ? "audio" : "document", Path.GetFileName(path) },
+            { sound, field, Path.GetFileName(path) },
         };
-        using var response = await _http.PostAsync($"{TelegramBase}/bot{token}/{(mp3 ? "sendAudio" : "sendDocument")}", form);
-        if (response.IsSuccessStatusCode) AppLog.Write("INFO", "Messages", "Sent a Guard sound clip");
+        using var response = await _http.PostAsync($"{TelegramBase}/bot{token}/{method}", form);
+        if (response.IsSuccessStatusCode) AppLog.Write("INFO", "Messages", $"Sent a Guard {(field == "video" ? "video" : "sound clip")}");
         else
         {
             TryLater(response);
-            AppLog.Write("WARN", "Messages", $"Telegram refused the sound clip ({(int)response.StatusCode})");
-            await Send(text + "\nThe sound clip could not be sent.");
+            AppLog.Write("WARN", "Messages", $"Telegram refused the recording ({(int)response.StatusCode})");
+            await Send(text + "\nThe recording could not be sent.");
         }
     }
 
