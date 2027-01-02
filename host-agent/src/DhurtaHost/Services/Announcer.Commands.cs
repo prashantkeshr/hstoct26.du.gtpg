@@ -13,13 +13,13 @@ public sealed partial class Announcer
     private const int MostWrongCodes = 5, TooManyWrongCodes = 10;
     private static readonly TimeSpan Pause = TimeSpan.FromMinutes(15);
     private const string Help = "/status: is it running, and the link\n/qr: QR code to connect a device\n/devices: who is connected\n/history: recent activity\n"
-        + "/disconnect: end every connection\n/lock: lock Windows\n/off and /on: remote access\n/restart: restart Dhurta Host\n/reboot: restart the PC\n/end: close this unlock";
+        + "/disconnect: end every connection\n/lock: lock Windows\n/lockpc: lock Windows with the camera password\n/off and /on: remote access\n/restart: restart Dhurta Host\n/reboot: restart the PC\n/end: close this unlock";
 
     // Shown in the bot's menu, and as buttons under the message box
     private static readonly (string Command, string About)[] Menu =
     [
         ("status", "Is it running, and the link"), ("qr", "QR code to connect a device"), ("devices", "Who is connected"), ("history", "Recent activity"),
-        ("disconnect", "End every connection"), ("lock", "Lock Windows"), ("end", "Ask for a code again"),
+        ("disconnect", "End every connection"), ("lock", "Lock Windows"), ("lockpc", "Lock with the camera password"), ("end", "Ask for a code again"),
         ("off", "Turn remote access off"), ("on", "Turn remote access on"), ("restart", "Restart Dhurta Host"), ("reboot", "Restart the PC"),
     ];
     private static readonly object Buttons = new
@@ -32,6 +32,10 @@ public sealed partial class Announcer
     private DateTime _unlockedUntil, _pausedUntil;
     private string _waiting = ""; // the command that asked for a code
     private DateTime _waitingUntil;
+    private DateTime _passwordUntil, _passwordAsked; // /lockpc waits for the camera password
+
+    /// <summary>Says why a camera password is refused, or null when it is right.</summary>
+    public Func<string, string?>? CameraPassword { get; set; }
 
     public DateTime Clock { get; set; } // a test moves time on; zero means now
     private DateTime UtcNow => Clock == default ? DateTime.UtcNow : Clock;
@@ -64,13 +68,13 @@ public sealed partial class Announcer
         CloseUnlock();
     }
 
-    private void CloseUnlock() => (_unlockedUntil, _waiting) = (default, "");
+    private void CloseUnlock() => (_unlockedUntil, _waiting, _passwordUntil) = (default, "", default);
 
     // Puts the menu and buttons into the owner's chat, and takes them away when commands are turned off
     private async Task ShowMenu()
     {
         // The number goes up when the list changes, so an older menu is replaced
-        var want = TelegramCommands ? $"{TelegramChat}|3" : "";
+        var want = TelegramCommands ? $"{TelegramChat}|4" : "";
         var shown = _db.GetConfig("telegram_menu") ?? "";
         if (want == shown || Secret("telegram_token") is not { } token) return;
         var scope = new { type = "chat", chat_id = (want.Length > 0 ? want : shown).Split('|')[0] };
@@ -98,7 +102,7 @@ public sealed partial class Announcer
         }
         // Telegram's clock, so a PC with a wrong time still tells old messages from new
         var now = (response.Headers.Date ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds();
-        var messages = new List<string>();
+        var messages = new List<(string Text, long Id)>();
         try
         {
             using var answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -110,20 +114,33 @@ public sealed partial class Announcer
                 var chat = message.GetProperty("chat");
                 if (chat.GetProperty("type").GetString() != "private" || chat.GetProperty("id").GetInt64().ToString() != TelegramChat) continue;
                 if (now - message.GetProperty("date").GetInt64() > 120) continue;
-                messages.Add(text.GetString()?.Trim().ToLowerInvariant() ?? "");
+                messages.Add((text.GetString()?.Trim() ?? "", message.TryGetProperty("message_id", out var number) ? number.GetInt64() : 0));
             }
             // Saved before acting, so the restarted app does not obey the same message again
             if (next != from) _db.SetConfig("telegram_offset", next.ToString());
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { return; }
 
-        foreach (var message in messages)
-            if (!await Obey(message, url)) break;
+        foreach (var (text, id) in messages)
+            if (!await Obey(text, id, url)) break;
     }
 
     /// <summary>False when nothing after this message should be looked at.</summary>
-    private async Task<bool> Obey(string message, string? url)
+    private async Task<bool> Obey(string sent, long id, string? url)
     {
+        // A password keeps its capitals; commands do not care about them
+        var message = sent.ToLowerInvariant();
+        if (message.StartsWith("/lockpc ", StringComparison.Ordinal)) { await LockWith(sent[8..].Trim(), id); return true; }
+        if (message.StartsWith('/')) _passwordUntil = _passwordAsked = default;
+        else if (UtcNow < _passwordUntil) { await LockWith(sent, id); return true; }
+        else if (UtcNow < _passwordAsked.AddMinutes(30))
+        {
+            // Very likely the password, sent too late: it must not stay in the chat either
+            _passwordAsked = default;
+            await Forget(id);
+            await Send("That came too late. Send /lockpc again.");
+            return true;
+        }
         var digits = message.Replace(" ", "");
         if (digits.Length == 6 && digits.All(char.IsAsciiDigit)) return await TryCode(digits, url);
 
@@ -131,6 +148,10 @@ public sealed partial class Announcer
         {
             case "/status":
                 await Send($"Dhurta Host on {Environment.MachineName} is running.\n{url ?? "No internet link right now."}");
+                return true;
+            case "/lockpc":
+                (_passwordUntil, _passwordAsked) = (UtcNow.AddMinutes(2), UtcNow);
+                await Send("Send the camera password. I delete your message once I have read it.");
                 return true;
             case "/end":
                 CloseUnlock();
@@ -145,6 +166,36 @@ public sealed partial class Announcer
                 await Send(Help);
                 return true;
         }
+    }
+
+    // Locking only protects the PC, so the camera password is enough: no authenticator code
+    private async Task LockWith(string password, long id)
+    {
+        _passwordUntil = _passwordAsked = default;
+        await Forget(id);
+        var refusal = CameraPassword is null ? "Dhurta Host could not check that." : CameraPassword(password);
+        if (refusal is not null)
+        {
+            _log.Add("Camera password refused for /lockpc", new ClientInfo("", "Telegram"));
+            await Send(refusal);
+            return;
+        }
+        _log.Add("Telegram command /lockpc", new ClientInfo("", "Telegram"));
+        await Send(Perform?.Invoke("/lock") ?? "Dhurta Host could not do that.");
+    }
+
+    // Takes a message with a password in it out of the chat
+    private async Task Forget(long id)
+    {
+        if (Secret("telegram_token") is not { } token) return;
+        var gone = false;
+        try
+        {
+            using var response = await _http.PostAsJsonAsync($"{TelegramBase}/bot{token}/deleteMessage", new { chat_id = TelegramChat, message_id = id });
+            gone = response.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { }
+        if (!gone) await Send("I could not delete your message. Delete it yourself.");
     }
 
     private async Task<bool> TryCode(string code, string? url)

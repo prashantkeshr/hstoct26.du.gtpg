@@ -173,7 +173,10 @@ public sealed class TrayApplicationContext : ApplicationContext
             Refresh();
         };
         _form.AdminOffRequested += () => { _adminAccess.TurnOff(); Record("Admin password removed"); Refresh(); };
-        _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); _guardPassword.Unlock(); _appAccess.Unlock(); _adminAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
+        // Its own count of wrong tries, so guesses in the chat do not pause the camera for the owner
+        var chatPassword = new CameraAccess(_db, _auth);
+        _announcer.CameraPassword = chatPassword.Check;
+        _form.ClearPausesRequested += () => { _limiter.Clear(); _cameraAccess.Unlock(); _guardPassword.Unlock(); chatPassword.Unlock(); _appAccess.Unlock(); _adminAccess.Unlock(); Record("Wrong-password pauses cleared"); Refresh(); };
         _form.TelegramSetupRequested += () =>
         {
             if (!MayChangeGuard()) return;
