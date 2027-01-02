@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://host.dhurta.com/sitemap.xml

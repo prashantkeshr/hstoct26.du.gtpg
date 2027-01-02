@@ -2,6 +2,8 @@
 
 # Dhurta Host
 
+[Website](https://host.dhurta.com/) · [Download](https://host.dhurta.com/download) · [Setup guide](https://host.dhurta.com/help) · [Dhurta](https://dhurta.com) · [Report a problem](https://github.com/prashantkeshr/hstoct26.du.gtpg/issues/new)
+
 Browser-based Windows remote desktop. Self-hosted, zero infrastructure cost, no paid services.
 
 ## How it works

@@ -45,11 +45,17 @@ jobs:
           & $iscc /DMyAppVersion=$ver installer\dhurta-host-setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Add a copy under a fixed name, for the website's download button
+        shell: pwsh
+        run: Copy-Item installer\dist\DhurtaHost-Setup-v*.exe installer\dist\DhurtaHost-Setup.exe
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: "Dhurta Host ${{ github.ref_name }}"
-          files: installer/dist/DhurtaHost-Setup-v*.exe
+          files: |
+            installer/dist/DhurtaHost-Setup-v*.exe
+            installer/dist/DhurtaHost-Setup.exe
           generate_release_notes: true
           body: |
             ## Installation

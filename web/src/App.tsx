@@ -8,6 +8,8 @@ import Dashboard from './pages/Dashboard'
 import Workspace from './pages/Workspace'
 import Settings from './pages/Settings'
 import Help from './pages/Help'
+import Download from './pages/Download'
+import Donate from './pages/Donate'
 import ProtectedRoute from './components/ProtectedRoute'
 import UpdateNotice from './components/UpdateNotice'
 import { ErrorBoundary, ErrorScreen } from './components/ErrorScreen'
@@ -31,6 +33,8 @@ export default function App() {
         <Route path="/" element={<Landing />} />
         <Route path="/auth" element={<Auth />} />
         <Route path="/help" element={<Help />} />
+        <Route path="/download" element={<Download />} />
+        <Route path="/donate" element={<Donate />} />
         <Route element={<ProtectedRoute />}>
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/workspace/:deviceId" element={<Workspace />} />

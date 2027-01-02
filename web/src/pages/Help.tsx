@@ -1,17 +1,9 @@
 import { Link } from 'react-router-dom'
-import Brand from '../components/Brand'
+import { SitePage } from '../components/Site'
 
 export default function Help() {
   return (
-    <div className="min-h-screen">
-      {/* Nav */}
-      <nav className="border-b border-border">
-        <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between">
-          <Link to="/"><Brand /></Link>
-          <Link to="/auth" className="btn-primary text-sm">Connect</Link>
-        </div>
-      </nav>
-
+    <SitePage>
       <div className="max-w-3xl mx-auto px-4 py-12">
         <h1 className="text-2xl font-semibold text-white mb-2">Setup guide</h1>
         <p className="text-zinc-400 mb-10">
@@ -19,35 +11,24 @@ export default function Help() {
         </p>
 
         <div className="space-y-8">
-          <Section step={1} title="Install .NET 8 Runtime">
-            <p>Download and install the .NET 8 Desktop Runtime from Microsoft:</p>
-            <Code>winget install Microsoft.DotNet.DesktopRuntime.8</Code>
-            <p>Or download the installer from <em>dotnet.microsoft.com/download/dotnet/8.0</em>.</p>
-          </Section>
-
-          <Section step={2} title="Install the Host Agent">
-            <p>Download the latest <strong>DhurtaHost.exe</strong> from the Releases page on GitHub.</p>
-            <p>Run it — a tray icon appears in the system tray (bottom-right of the taskbar). On first launch, the agent starts Kestrel on <code className="text-xs font-mono bg-surface-2 px-1.5 py-0.5 rounded">127.0.0.1:8765</code>.</p>
-          </Section>
-
-          <Section step={3} title="Install cloudflared">
-            <p>The host agent uses Cloudflare Tunnel to expose the signaling server without opening any ports on your router.</p>
+          <Section step={1} title="Add the tunnel program">
+            <p>Dhurta Host reaches your devices through Cloudflare’s free tunnel program. In a terminal on the PC, run:</p>
             <Code>winget install Cloudflare.cloudflared</Code>
-            <p>The Host Agent automatically starts a quick tunnel on launch. The tunnel URL and a QR code for it appear in the Dhurta Host window on your PC.</p>
-            <div className="card border-amber-500/20 bg-amber-500/5 mt-3">
-              <p className="text-xs text-amber-300">
-                <strong>Named tunnel (optional, recommended)</strong> — a quick tunnel URL changes every restart.
-                To get a stable URL, create a named Cloudflare Tunnel and place
-                <code className="mx-1 font-mono bg-surface-2 px-1 py-0.5 rounded">config.yml</code>
-                at <code className="font-mono bg-surface-2 px-1 py-0.5 rounded">%APPDATA%\DhurtaHost\tunnel\config.yml</code>.
-                See the <em>cloudflare-setup.md</em> doc in the repository for full instructions.
-              </p>
-            </div>
+            <p>You need no Cloudflare account and you open no ports on your router.</p>
+          </Section>
+
+          <Section step={2} title="Install Dhurta Host">
+            <p><Link to="/download" className="underline">Download the installer</Link> and run it. It includes everything else it needs.</p>
+            <p>Dhurta Host opens a window showing your link and a QR code, and keeps an icon near the clock.</p>
+          </Section>
+
+          <Section step={3} title="Keep your link handy">
+            <p>The free link changes when the PC app restarts. To have the new one sent to you, set up Telegram in the Dhurta Host window.</p>
           </Section>
 
           <Section step={4} title="First-time setup in the browser">
             <p>Open this web app and either tap <strong>Scan QR code</strong> or paste your tunnel URL, then click <strong>Connect</strong>.</p>
-            <p>Because it's your first connection, you'll be prompted to create an owner account. Choose a strong password (12+ characters).</p>
+            <p>Because it's your first connection, you'll be asked to create your account with the setup code shown on the PC. Choose a strong password (12+ characters).</p>
           </Section>
 
           <Section step={5} title="Access keys (optional)">
@@ -60,17 +41,8 @@ export default function Help() {
             </ol>
           </Section>
 
-          <Section step={6} title="Autostart on login (optional)">
-            <p>To have the Host Agent start automatically with Windows:</p>
-            <Code>
-              {`# Run in PowerShell
-$target = "$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\DhurtaHost.lnk"
-$wsh = New-Object -ComObject WScript.Shell
-$sc = $wsh.CreateShortcut($target)
-$sc.TargetPath = "C:\\path\\to\\DhurtaHost.exe"
-$sc.Save()`}
-            </Code>
-            <p>Replace the path with wherever you saved DhurtaHost.exe.</p>
+          <Section step={6} title="Start with Windows">
+            <p>Leave “Start automatically when Windows starts” ticked in the installer. You can also switch this in the Dhurta Host window.</p>
           </Section>
         </div>
 
@@ -140,11 +112,10 @@ $sc.Save()`}
         <div className="mt-12">
           <h2 className="text-lg font-semibold text-white mb-4">FAQ</h2>
           <div className="space-y-4">
-            <Faq q="The tunnel URL changes every time I restart — how do I get a stable URL?">
-              Create a named Cloudflare Tunnel. Follow the cloudflare-setup.md guide in the repository.
-              A named tunnel gives you a permanent hostname under your Cloudflare account (free plan works).
+            <Faq q="My link changes after every restart. What can I do?">
+              Set up Telegram in the Dhurta Host window and your new link is sent to you. You can also let paired devices look it up, under Settings in the same window.
             </Faq>
-                        <Faq q="Can someone intercept my session via Cloudflare?">
+            <Faq q="Can someone intercept my session via Cloudflare?">
               Cloudflare carries the connection, including keyboard, mouse and clipboard messages, and can technically read them.
               The screen, mouse, keyboard, clipboard, chat and files are encrypted end to end with a key from your QR code or copied link, which Cloudflare never receives. Your sign-in itself (password or access key) is not covered and passes through the tunnel.
             </Faq>
@@ -155,7 +126,7 @@ $sc.Save()`}
           </div>
         </div>
       </div>
-    </div>
+    </SitePage>
   )
 }
 

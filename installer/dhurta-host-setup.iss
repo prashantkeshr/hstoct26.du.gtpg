@@ -10,7 +10,7 @@
 #define IconTag Copy(GetSHA1OfFile(SourcePath + "..\host-agent\src\DhurtaHost\Resources\icon.ico"), 1, 8)
 #define MyAppName      "Dhurta Host"
 #define MyAppPublisher "Dhurta"
-#define MyAppURL       "https://github.com/prashantkeshr/dhurta-host"
+#define MyAppURL       "https://github.com/prashantkeshr/hstoct26.du.gtpg"
 #define MyAppExeName   "DhurtaHost.exe"
 
 [Setup]

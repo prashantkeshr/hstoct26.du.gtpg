@@ -30,11 +30,11 @@ const buildNumber = {
   writeBundle: () => writeFileSync('dist/version.json', JSON.stringify({ build: BUILD })),
 }
 
-// GitHub Pages serves 404.html for addresses like /auth, so make it a copy of the app
+// GitHub Pages serves files only: public pages get their own copy of the app, any other address gets 404.html
 const appFallback = {
   name: 'spa-fallback',
   apply: 'build' as const,
-  closeBundle: () => copyFileSync('dist/index.html', 'dist/404.html'),
+  closeBundle: () => ['404', 'auth', 'help', 'download', 'donate'].forEach((page) => copyFileSync('dist/index.html', `dist/${page}.html`)),
 }
 
 // Only this site's own scripts may run, and it may only talk to Dhurta Host addresses
